@@ -70,9 +70,12 @@ namespace CryptoRtd
 
         internal void UnsubscribeAllStreams()
         {
-            Log.Info("Unsubscribing all Binance streams");
-            try { socketClient.UnsubscribeAllStreams(); }
-            catch (Exception ex) { Log.Warn(ex, "UnsubscribeAllStreams failed"); }
+            // BinanceSocketClient.UnsubscribeAllStreams() blocks on Close().Wait() for
+            // each socket (can take ~10+ seconds and hang Excel shutdown). Dispose()
+            // closes the sockets immediately without waiting for close handshakes.
+            Log.Info("Closing all Binance streams");
+            try { socketClient.Dispose(); }
+            catch (Exception ex) { Log.Warn(ex, "Binance socket client dispose failed"); }
         }
 
         private object CacheResult(string origin, string instrument, string field, object value)

@@ -51,23 +51,17 @@ namespace CryptoRtdXll
 
         public void AutoClose()
         {
-            ILogger log = RtdLog.For("AddIn");
-            log.Info("AutoClose start");
-            try
-            {
-                ComServer.DllUnregisterServer();
-                log.Info("AutoClose complete");
-            }
-            catch (Exception ex)
-            {
-                log.Error(ex, "AutoClose failed during ComServer.DllUnregisterServer");
-                throw;
-            }
+            // Do NOT call ComServer.DllUnregisterServer() here: with multiple Excel
+            // processes open, closing/unloading one instance must not remove the
+            // "crypto" ProgId/CLSID registry entries used by the other instances.
+            // The installer's uninstaller removes the COM registration.
+            RtdLog.For("AddIn").Info("AutoClose (COM registration kept; removed by uninstaller)");
         }
     }
 
     [ComVisible(true)]
     [ProgId("crypto")]
+    [Guid("0C4B8374-4DDF-3328-BE1B-77A613C4464A")]
     public class CryptoRtdXllServer : ExcelRtdServer
     {
         readonly SubscriptionManager _subMgr = new SubscriptionManager();
@@ -176,12 +170,21 @@ namespace CryptoRtdXll
             ILogger log = RtdLog.For("Rtd");
             int topicId = topic != null ? topic.TopicId : -1;
             string argsText = RtdLog.DescribeArgs(topicInfo);
-            log.Debug("ConnectData begin topic={0} args=[{1}]", topicId, argsText);
             try
             {
                 object result = ConnectDataCore(topic, topicInfo, ref newValues);
-                log.Info("ConnectData topic={0} args=[{1}] -> {2} newValues={3}",
-                    topicId, argsText, RtdLog.DescribeValue(result), newValues);
+                string resultText = result as string;
+                if (resultText != null && resultText.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase))
+                {
+                    log.Warn("ConnectData topic={0} args=[{1}] -> {2} newValues={3}",
+                        topicId, argsText, RtdLog.DescribeValue(result), newValues);
+                }
+                else
+                {
+                    // Logged once per subscription, never per market-data update.
+                    log.Info("ConnectData topic={0} args=[{1}] -> {2} newValues={3}",
+                        topicId, argsText, RtdLog.DescribeValue(result), newValues);
+                }
                 return result;
             }
             catch (Exception ex)

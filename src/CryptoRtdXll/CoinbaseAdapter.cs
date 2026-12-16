@@ -97,7 +97,9 @@ namespace CryptoRtd
                         }
                         catch (Exception ex)
                         {
-                            Log.Warn(ex, "SubscribeTickers failed product={0} attempt={1}", instrument, attempt + 1);
+                            // The feed socket may still be connecting on the first attempt;
+                            // CoinbaseAdapter retries after 500 ms. Keep retries at Debug.
+                            Log.Debug(ex, "SubscribeTickers failed product={0} attempt={1}", instrument, attempt + 1);
                             Thread.Sleep(500);
                         }
                     }

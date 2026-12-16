@@ -64,6 +64,11 @@ namespace CryptoRtd
                             }
                             catch (Exception ex)
                             {
+                                if (cancellationToken.IsCancellationRequested)
+                                {
+                                    Log.Info("WebSocket receive loop stopped endpoint={0}", _endpoint);
+                                    break;
+                                }
                                 int delaySeconds = 2 * _random.Next(1, 5);
                                 Log.Error(ex, "WebSocket receive loop failed endpoint={0}; retrying in {1}s",
                                     _endpoint, delaySeconds);
@@ -126,14 +131,22 @@ namespace CryptoRtd
         public void Disconnect()
         {
             Log.Info("WebSocket disconnecting endpoint={0}", _endpoint);
-            _cancellationTokenSource.Cancel();
+            try { _cancellationTokenSource.Cancel(); } catch { }
+            try
+            {
+                var socket = _socket;
+                if (socket != null) socket.Abort();
+            }
+            catch { }
             lock (_cancellationTokenSource)
             {
-                if (_receiveThread != null)
-                {
-                    _receiveThread.Join();
-                }
+                var thread = _receiveThread;
                 _receiveThread = null;
+                if (thread != null && thread != Thread.CurrentThread)
+                {
+                    if (!thread.Join(1500))
+                        Log.Warn("WebSocket receive thread did not stop within 1.5s endpoint={0}", _endpoint);
+                }
             }
         }
 

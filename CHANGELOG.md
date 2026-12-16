@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.1
+
+- **NLog configurável:** `CRYPTORTD_LOG_LEVEL` (global, com aliases e 0–6), `CRYPTORTD_LOG_LEVELS` (overrides por logger, ex. `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn`, com suporte a `*` e `Off`) e `CRYPTORTD_NLOG_CONFIG`/`%LOCALAPPDATA%\CryptoRtd\NLog.config` (XML padrão do NLog sobrescreve a configuração embutida). Valores inválidos geram aviso e fallback para `Info`.
+- **Log seguro sob concorrência:** `concurrentWrites` entre processos, `pid=`/`t=` no layout, rotação diária/10 MB mantendo 10 dias/10 arquivos (~110 MB máximo). Dados de mercado contínuos não são gravados em `Info` (somente `ConnectData`/`First value` uma vez por assinatura e avisos/erros). `ConnectData` com `ERROR` vai para `WARN`.
+- **Múltiplos Excel/XLL:** `AutoClose` não desregistra mais o ProgId/CLSID `crypto` (o desinstalador faz a limpeza), evitando que fechar uma janela remova o registro usado por outras instâncias. Servidor COM com `[Guid("0C4B8374-4DDF-3328-BE1B-77A613C4464A")]` fixo; desinstalador também remove o CLSID legado `{6CB82B03-9067-350B-B12E-AC69C8499FD7}`.
+- **Fechamento rápido do Excel:** `BinanceAdapter` fecha os sockets com `Dispose()` em vez de `UnsubscribeAllStreams()` (que bloqueava ~12 s em `Close().Wait()`); `WebSocketClientBase.Disconnect` cancela, aborta o socket e usa `Join(1500)`, evitando travar o Excel em threads de recebimento presas. Retentativas de subscribe da Coinbase ficam em `Debug` até a falha final.
+
 ## v1.1.0
 
 - Suporte a **Coinbase** (`COINBASE`, alias `GDAX`) via `wss://ws-feed.exchange.coinbase.com`.

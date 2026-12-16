@@ -2,9 +2,9 @@
 
 **Cotações da Binance (spot e futuros) e Coinbase em tempo real no Excel, em um único arquivo `.xll`.**
 
-**Versão atual: [v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0)** — logs de diagnóstico, Coinbase e Binance Futures.
+**Versão atual: [v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1)** — logs de diagnóstico, Coinbase e Binance Futures.
 
-[Baixar instalador v1.1.0](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe){ .md-button .md-button--primary }
+[Baixar instalador v1.1.1](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe){ .md-button .md-button--primary }
 [Baixar XLL 64 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll){ .md-button }
 [Baixar XLL 32 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll){ .md-button }
 [Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx){ .md-button }
@@ -23,16 +23,16 @@
 !!! info "Baseado no crypto-rtd"
     Este projeto deriva do [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções no servidor RTD, migração para .NET Framework 4.8 e empacotamento como XLL único no estilo do [`RedisExcel`](https://github.com/rspadim/RedisExcel).
 
-## Download (v1.1.0)
+## Download (v1.1.1)
 
 | Arquivo | Link direto | Link estável (sempre a última release) |
 | --- | --- | --- |
-| Instalador (detecta Office 64/32 bits) | [`CryptoRtdSetup-1.1.0.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
-| XLL Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
-| XLL Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
-| Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
+| Instalador (detecta Office 64/32 bits) | [`CryptoRtdSetup-1.1.1.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
+| XLL Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
+| XLL Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
+| Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
 
-Notas da versão: [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [release v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0).
+Notas da versão: [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [release v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1).
 
 ## Instalação
 
@@ -47,7 +47,7 @@ Requisitos: Windows + Excel 64 ou 32 bits + .NET Framework 4.8.
 Instalação silenciosa:
 
 ```powershell
-CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+CryptoRtdSetup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
 ```
 
 ### Manual
@@ -95,9 +95,12 @@ CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
 
 O XLL grava um log de diagnóstico com NLog em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log`.
 
-- Rotação automática: diária e a cada **10 MB**; arquivos anteriores em `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias** (máximo de 10 arquivos).
-- Opcional: `CRYPTORTD_LOG_DIR` define outro diretório e `CRYPTORTD_LOG_LEVEL` ajusta o nível (`Info` padrão; `Debug`, `Trace`, `Warn`, `Error`, `Fatal`, `Off`).
-- Registra `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, `ConnectData`/`DisconnectData` (argumentos e retorno), eventos/erros de WebSocket, falhas de subscribe, exceções e `First value path=...` no primeiro valor de cada assinatura.
+- **Rotação e disco:** diária e a cada **10 MB**; arquivos anteriores em `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (limite ~110 MB). Dados de mercado contínuos não são gravados em `Info` (apenas assinatura, primeiro valor e avisos/erros).
+- **`CRYPTORTD_LOG_LEVEL`:** nível global (`Info` padrão; `Trace`, `Debug`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`, `Warning`, `Critical`, `None` e `0`–`6`).
+- **`CRYPTORTD_LOG_LEVELS`:** overrides por logger, ex.: `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn;Startup=Off` (nomes relativos a `CryptoRtd.`, aceita `*`; `Off` silencia).
+- **`CRYPTORTD_LOG_DIR`:** diretório alternativo.
+- **`CRYPTORTD_NLOG_CONFIG`:** caminho de um `NLog.config` XML padrão (ou `%LOCALAPPDATA%\CryptoRtd\NLog.config`), que substitui a configuração embutida; `${var:logDir}` aponta para o diretório de log.
+- Registra `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, `ConnectData`/`DisconnectData`, eventos/erros de WebSocket, falhas de subscribe, exceções e `First value path=...` no primeiro valor de cada assinatura. Múltiplos Excel abertos compartilham o log (`pid=` em cada linha).
 - Se a célula mostrar `#N/A`/`N/A`/`<?>`, reproduza, feche o Excel e envie o `cryptortd.log`. Sem log significa que o XLL não foi carregado pelo Excel.
 
 ## O que mudou em relação ao original
@@ -115,7 +118,7 @@ O XLL grava um log de diagnóstico com NLog em `%LOCALAPPDATA%\CryptoRtd\logs\cr
 
 ```powershell
 dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release
-iscc "/DAppVersion=1.1.0" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.1.1" "installer\CryptoRtd.iss"
 ```
 
 O GitHub Actions compila e empacota em todo push/PR, gera o instalador, publica artefatos e cria a release automaticamente em tags `v*`. A página é publicada no GitHub Pages a cada alteração em `docs/` ou `mkdocs.yml`.

@@ -1,6 +1,6 @@
 ; CryptoRtd installer + uninstaller (Inno Setup 6).
 ;
-; Build:  iscc /DAppVersion=1.0.0 .\installer\CryptoRtd.iss
+; Build:  iscc /DAppVersion=1.1.1 .\installer\CryptoRtd.iss
 ; CI builds it on every run and attaches CryptoRtdSetup-<version>.exe and the
 ; stable copy CryptoRtdSetup.exe to v* tag releases (see .github/workflows/build.yml).
 ;
@@ -299,5 +299,10 @@ begin
       'Software\Classes\CLSID\' + Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125));
     RegDeleteKeyIncludingSubkeys(HKCU64,
       'Software\Classes\CLSID\' + Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125));
+    // Legacy auto-generated CLSID used by builds without an explicit [Guid].
+    RegDeleteKeyIncludingSubkeys(HKCU,
+      'Software\Classes\CLSID\' + Chr(123) + '6CB82B03-9067-350B-B12E-AC69C8499FD7' + Chr(125));
+    RegDeleteKeyIncludingSubkeys(HKCU64,
+      'Software\Classes\CLSID\' + Chr(123) + '6CB82B03-9067-350B-B12E-AC69C8499FD7' + Chr(125));
   end;
 end;

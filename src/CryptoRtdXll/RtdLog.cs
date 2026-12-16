@@ -11,16 +11,26 @@ using NLog.Targets;
 namespace CryptoRtdXll
 {
     /// <summary>
-    /// NLog configuration shared by the add-in. Logs go to
-    /// %LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log (rotated daily and at 10 MB,
-    /// keeping 10 days / 10 archive files). All failures are swallowed so logging
-    /// can never break RTD.
+    /// NLog configuration shared by the add-in.
+    ///
+    /// Default: %LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log, daily + 10 MB
+    /// rotation, 10 days / 10 archive files.
+    ///
+    /// Configuration (environment variables):
+    ///   CRYPTORTD_LOG_DIR       alternate log directory
+    ///   CRYPTORTD_LOG_LEVEL     global level: Trace|Debug|Info|Warn|Error|Fatal|Off
+    ///                           (aliases: Verbose, Warning, Critical, None; 0-6)
+    ///   CRYPTORTD_LOG_LEVELS    per-logger overrides, e.g.
+    ///                           "Rtd=Debug;WebSocket=Trace;BinanceNet=Warn"
+    ///   CRYPTORTD_NLOG_CONFIG   path to a standard NLog.config XML file
+    ///                           (default lookup: %LOCALAPPDATA%\CryptoRtd\NLog.config)
+    /// All failures are swallowed so logging can never break RTD.
     /// </summary>
     public static class RtdLog
     {
-        const long MaxFileBytes = 10L * 1024L * 1024L;
-        const int MaxArchiveDays = 10;
-        const int MaxArchiveFiles = 10;
+        const long DefaultMaxFileBytes = 10L * 1024L * 1024L;
+        const int DefaultMaxArchiveDays = 10;
+        const int DefaultMaxArchiveFiles = 10;
 
         static readonly object InitLock = new object();
         static bool _initialized;
@@ -126,6 +136,68 @@ namespace CryptoRtdXll
             return null;
         }
 
+        private static bool ParseLogLevel(string raw, out LogLevel level)
+        {
+            level = LogLevel.Info;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            switch (raw.Trim().ToUpperInvariant())
+            {
+                case "TRACE":
+                case "VERBOSE":
+                case "ALL":
+                case "0":
+                    level = LogLevel.Trace; return true;
+                case "DEBUG":
+                case "1":
+                    level = LogLevel.Debug; return true;
+                case "INFO":
+                case "INFORMATION":
+                case "2":
+                    level = LogLevel.Info; return true;
+                case "WARN":
+                case "WARNING":
+                case "3":
+                    level = LogLevel.Warn; return true;
+                case "ERROR":
+                case "4":
+                    level = LogLevel.Error; return true;
+                case "FATAL":
+                case "CRITICAL":
+                case "5":
+                    level = LogLevel.Fatal; return true;
+                case "OFF":
+                case "NONE":
+                case "DISABLED":
+                case "6":
+                    level = LogLevel.Off; return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static string ResolveExternalConfigPath()
+        {
+            try
+            {
+                string envPath = Environment.GetEnvironmentVariable("CRYPTORTD_NLOG_CONFIG");
+                if (!string.IsNullOrWhiteSpace(envPath))
+                    return Path.GetFullPath(Environment.ExpandEnvironmentVariables(envPath.Trim()));
+            }
+            catch { }
+
+            try
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrWhiteSpace(local))
+                {
+                    string defaultPath = Path.Combine(local, "CryptoRtd", "NLog.config");
+                    if (File.Exists(defaultPath)) return defaultPath;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private static void Configure()
         {
             string dir = ResolveLogDirectory();
@@ -135,55 +207,156 @@ namespace CryptoRtdXll
             _logDir = dir;
             _logFile = Path.Combine(dir, "cryptortd.log");
 
-            var config = new LoggingConfiguration();
-            var fileTarget = new FileTarget("cryptortd-file")
-            {
-                FileName = _logFile,
-                ArchiveFileName = Path.Combine(dir, "archive", "cryptortd.{#}.log"),
-                ArchiveEvery = FileArchivePeriod.Day,
-                ArchiveAboveSize = MaxFileBytes,
-                MaxArchiveDays = MaxArchiveDays,
-                MaxArchiveFiles = MaxArchiveFiles,
-                ArchiveNumbering = ArchiveNumberingMode.Sequence,
-                KeepFileOpen = false,
-                ConcurrentWrites = false,
-                CreateDirs = true,
-                Encoding = new UTF8Encoding(false),
-                Layout = "${longdate}|${level:uppercase=true}|${threadid}|${logger}|${message}${onexception:inner= | ${exception:format=ToString}}"
-            };
-            config.AddTarget(fileTarget);
+            var startup = LogManager.GetLogger("CryptoRtd.Startup");
+            var warnings = new List<string>();
 
-            LogLevel minLevel = LogLevel.Info;
-            try
+            // 1) A standard NLog.config XML file takes precedence when present.
+            string externalConfig = ResolveExternalConfigPath();
+            if (!string.IsNullOrEmpty(externalConfig))
             {
-                string level = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_LEVEL");
-                if (!string.IsNullOrWhiteSpace(level))
+                if (File.Exists(externalConfig))
                 {
-                    switch (level.Trim().ToUpperInvariant())
+                    try
                     {
-                        case "TRACE": minLevel = LogLevel.Trace; break;
-                        case "DEBUG": minLevel = LogLevel.Debug; break;
-                        case "INFO": minLevel = LogLevel.Info; break;
-                        case "WARN":
-                        case "WARNING": minLevel = LogLevel.Warn; break;
-                        case "ERROR": minLevel = LogLevel.Error; break;
-                        case "FATAL": minLevel = LogLevel.Fatal; break;
-                        case "OFF": minLevel = LogLevel.Off; break;
+                        var xmlConfig = new XmlLoggingConfiguration(externalConfig);
+                        xmlConfig.Variables["logDir"] = dir;
+                        LogManager.ThrowConfigExceptions = false;
+                        LogManager.ThrowExceptions = false;
+                        LogManager.AutoShutdown = false;
+                        LogManager.Configuration = xmlConfig;
+                        LogManager.ReconfigExistingLoggers();
+                        startup.Info("Log initialized from NLog.config file={0} logDir={1} defaultLogFile={2}",
+                            externalConfig, dir, _logFile);
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        warnings.Add("Failed to load NLog config '" + externalConfig + "': " + ex.Message);
                     }
                 }
+                else
+                {
+                    warnings.Add("CRYPTORTD_NLOG_CONFIG not found: " + externalConfig);
+                }
             }
-            catch { }
 
-            config.AddRule(minLevel, LogLevel.Fatal, fileTarget);
+            // 2) Built-in programmatic configuration.
+            LogLevel globalLevel = LogLevel.Info;
+            string levelEnv = null;
+            try { levelEnv = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_LEVEL"); } catch { }
+            if (!string.IsNullOrWhiteSpace(levelEnv))
+            {
+                LogLevel parsed;
+                if (ParseLogLevel(levelEnv, out parsed))
+                    globalLevel = parsed;
+                else
+                    warnings.Add("Invalid CRYPTORTD_LOG_LEVEL='" + levelEnv.Trim() + "'; using Info");
+            }
+
+            var overrides = new List<KeyValuePair<string, LogLevel>>();
+            string overridesEnv = null;
+            try { overridesEnv = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_LEVELS"); } catch { }
+            if (!string.IsNullOrWhiteSpace(overridesEnv))
+            {
+                foreach (var rawEntry in overridesEnv.Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string entry = rawEntry.Trim();
+                    if (entry.Length == 0) continue;
+                    int eq = entry.IndexOf('=');
+                    if (eq <= 0 || eq == entry.Length - 1)
+                    {
+                        warnings.Add("Invalid CRYPTORTD_LOG_LEVELS entry '" + entry + "' (expected name=level)");
+                        continue;
+                    }
+                    string loggerName = entry.Substring(0, eq).Trim();
+                    string levelText = entry.Substring(eq + 1).Trim();
+                    LogLevel parsed;
+                    if (!ParseLogLevel(levelText, out parsed))
+                    {
+                        warnings.Add("Invalid level '" + levelText + "' for logger '" + loggerName + "'");
+                        continue;
+                    }
+                    string pattern = loggerName;
+                    if (pattern != "*" && !pattern.StartsWith("CryptoRtd", StringComparison.OrdinalIgnoreCase))
+                        pattern = "CryptoRtd." + pattern;
+                    overrides.Add(new KeyValuePair<string, LogLevel>(pattern, parsed));
+                }
+            }
+
+            var config = new LoggingConfiguration();
+            FileTarget fileTarget = null;
+            if (globalLevel != LogLevel.Off || overrides.Count > 0)
+            {
+                fileTarget = new FileTarget("cryptortd-file")
+                {
+                    FileName = _logFile,
+                    ArchiveFileName = Path.Combine(dir, "archive", "cryptortd.{#}.log"),
+                    ArchiveEvery = FileArchivePeriod.Day,
+                    ArchiveAboveSize = DefaultMaxFileBytes,
+                    MaxArchiveDays = DefaultMaxArchiveDays,
+                    MaxArchiveFiles = DefaultMaxArchiveFiles,
+                    ArchiveNumbering = ArchiveNumberingMode.Sequence,
+                    KeepFileOpen = false,
+                    // Multiple Excel processes share this log file; ConcurrentWrites
+                    // serializes appends across processes (requires KeepFileOpen=false).
+                    ConcurrentWrites = true,
+                    CreateDirs = true,
+                    Encoding = new UTF8Encoding(false),
+                    Layout = "${longdate}|${level:uppercase=true}|pid=${processid}|t=${threadid}|${logger}|${message}${onexception:inner= | ${exception:format=ToString}}"
+                };
+                config.AddTarget(fileTarget);
+
+                // NLog level rules are additive: to override the global rule for one logger
+                // we first block its levels below the desired minimum (final, no targets),
+                // then add the rule that writes the allowed levels to the file target.
+                var allLevels = new[]
+                {
+                    LogLevel.Trace, LogLevel.Debug, LogLevel.Info,
+                    LogLevel.Warn, LogLevel.Error, LogLevel.Fatal
+                };
+                foreach (var pair in overrides)
+                {
+                    int levelIndex = Array.IndexOf(allLevels, pair.Value);
+                    if (levelIndex < 0) levelIndex = allLevels.Length; // Off
+                    if (levelIndex > 0)
+                    {
+                        var block = new LoggingRule { LoggerNamePattern = pair.Key, Final = true };
+                        block.SetLoggingLevels(LogLevel.Trace, allLevels[levelIndex - 1]);
+                        config.LoggingRules.Add(block);
+                    }
+                    if (pair.Value != LogLevel.Off)
+                    {
+                        var allow = new LoggingRule { LoggerNamePattern = pair.Key, Final = true };
+                        allow.SetLoggingLevels(pair.Value, LogLevel.Fatal);
+                        allow.Targets.Add(fileTarget);
+                        config.LoggingRules.Add(allow);
+                    }
+                }
+
+                if (globalLevel != LogLevel.Off)
+                    config.AddRule(globalLevel, LogLevel.Fatal, fileTarget);
+            }
+
             LogManager.ThrowConfigExceptions = false;
             LogManager.ThrowExceptions = false;
             LogManager.AutoShutdown = false;
             LogManager.Configuration = config;
             LogManager.ReconfigExistingLoggers();
 
-            LogManager.GetLogger("CryptoRtd.Startup").Info(
-                "Log initialized. file={0} level={1} rotation=10MB/day keep={2}days/{3}files",
-                _logFile, minLevel, MaxArchiveDays, MaxArchiveFiles);
+            if (globalLevel != LogLevel.Off || overrides.Count > 0)
+            {
+                var overrideText = new StringBuilder();
+                foreach (var pair in overrides)
+                {
+                    if (overrideText.Length > 0) overrideText.Append(", ");
+                    overrideText.Append(pair.Key).Append('=').Append(pair.Value);
+                }
+                startup.Info(
+                    "Log initialized. file={0} level={1} overrides=[{2}] rotation=10MB/day keep={3}days/{4}files config=built-in",
+                    _logFile, globalLevel, overrideText, DefaultMaxArchiveDays, DefaultMaxArchiveFiles);
+            }
+            foreach (var warning in warnings)
+                startup.Warn(warning);
         }
 
         public static string DescribeValue(object value)

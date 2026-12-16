@@ -12,9 +12,9 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-**Versão atual:** [v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0)
+**Versão atual:** [v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1)
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.1.0](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe))
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.1.1](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
@@ -32,7 +32,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8.
 Instalação silenciosa:
 
 ```powershell
-CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+CryptoRtdSetup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
 ```
 
 Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho *Uninstall CryptoRtd* no Menu Iniciar.
@@ -87,9 +87,12 @@ O XLL grava um log de diagnóstico com NLog em:
 %LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log
 ```
 
-- Rotação automática: arquivo diário e a cada **10 MB**; os arquivos anteriores vão para `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias** (máximo de 10 arquivos de arquivo morto).
-- Variáveis de ambiente opcionais: `CRYPTORTD_LOG_DIR` (diretório alternativo) e `CRYPTORTD_LOG_LEVEL` (`Info` por padrão; `Debug` mostra detalhes de subscribe/stream; também aceita `Trace`, `Warn`, `Error`, `Fatal`, `Off`).
-- O log registra versão/bitness/caminho do XLL, `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, cada `ConnectData`/`DisconnectData` (argumentos e valor retornado), conexões/reconexões/fechamentos e erros de WebSocket, falhas de subscribe, exceções não tratadas e a linha `First value path=...` quando o primeiro valor chega para cada assinatura.
+- **Rotação e disco:** arquivo diário e a cada **10 MB**; os anteriores vão para `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (limite de ~110 MB). **Dados de mercado contínuos nunca são gravados em `Info`**: apenas uma linha por assinatura (`ConnectData`), uma por primeiro valor recebido (`First value path=...`) e avisos/erros. Múltiplos Excel abertos compartilham o arquivo com segurança (`concurrentWrites` e `pid=` em cada linha).
+- **`CRYPTORTD_LOG_LEVEL`:** nível global (`Info` padrão; `Trace`, `Debug`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`, `Warning`, `Critical`, `None` e `0`–`6`). Valor inválido gera aviso e usa `Info`.
+- **`CRYPTORTD_LOG_LEVELS`:** overrides por logger separados por `;`, exemplo `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn;Startup=Off`. Nomes relativos a `CryptoRtd.`; aceita curinga (`Rtd*`). Use `Off` para silenciar um logger.
+- **`CRYPTORTD_LOG_DIR`:** diretório alternativo do log.
+- **`CRYPTORTD_NLOG_CONFIG`:** caminho de um `NLog.config` XML padrão (também procurado automaticamente em `%LOCALAPPDATA%\CryptoRtd\NLog.config`). Quando presente, substitui a configuração embutida (targets, regras, rotação etc.); `${var:logDir}` aponta para o diretório de log.
+- O log registra versão/bitness/caminho do XLL, `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, assinatura/desconexão (`ConnectData`/`DisconnectData`), conexões/reconexões/fechamentos e erros de WebSocket, falhas de subscribe, exceções não tratadas e `First value path=...` no primeiro valor de cada assinatura.
 - Para diagnosticar uma célula com `#N/A`, `N/A` ou `<?>`: reproduza o problema, feche o Excel e envie o `cryptortd.log` (e a pasta `archive`, se existir). Se o log não existir, o XLL não chegou a ser carregado pelo Excel (verifique Suplementos do Excel / bloqueio do arquivo / bitness 32 ou 64).
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
@@ -115,10 +118,10 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.1.0" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.1.1" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.1.0.exe`.
+Gera `installer\output\CryptoRtdSetup-1.1.1.exe`.
 
 ## CI/CD
 
@@ -141,6 +144,7 @@ docs/                  página do projeto (MkDocs Material)
 - Projeto original: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux) — MIT.
 - Dependências vendorizadas: forks [`mdvx/Binance.Net`](https://github.com/mdvx/Binance.Net) e [`mdvx/CryptoExchange.Net`](https://github.com/mdvx/CryptoExchange.Net), originais de JKorf — MIT.
 - [Excel-DNA](https://excel-dna.net/) — zlib.
+- [NLog](https://nlog-project.org/) — BSD-3-Clause.
 - Empacotamento XLL, instalador e CI/CD inspirados no [`rspadim/RedisExcel`](https://github.com/rspadim/RedisExcel) — MIT.
 
 Licença: [MIT](LICENSE).
