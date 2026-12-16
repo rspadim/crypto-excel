@@ -1,0 +1,19 @@
+# Build outputs
+bin/
+obj/
+src/**/bin/
+src/**/obj/
+vendor/**/bin/
+vendor/**/obj/
+installer/output/
+site/
+
+# IDE / VS
+.vs/
+*.user
+*.suo
+
+# OS / Excel temp
+Thumbs.db
+desktop.ini
+~$*.xlsx

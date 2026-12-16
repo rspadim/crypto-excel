@@ -1,0 +1,132 @@
+name: Build & Release CryptoRtd
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build XLL (Release)
+        shell: pwsh
+        run: dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release --nologo
+
+      - name: Verify packed XLL output
+        shell: pwsh
+        run: |
+          $files = @(
+            'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll',
+            'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll-packed.xll'
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath $f)) { throw "missing packed XLL: $f" }
+            Write-Host ("OK " + $f + " (" + (Get-Item -LiteralPath $f).Length + " bytes)")
+          }
+          $bytes = [IO.File]::ReadAllBytes('src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll')
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -notmatch 'packed:CRYPTORTDXLL') {
+            throw "XLL was not packed with the managed add-in (check Pack=true in CryptoRtdXll.dna)"
+          }
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart('v')
+          } else {
+            $v = "dev"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$v"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "innosetup install attempt $attempt/3"
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -eq 0) { Write-Host "innosetup installed"; exit 0 }
+            Write-Host "innosetup install failed (exit $LASTEXITCODE)"
+            if ($attempt -lt 3) { Start-Sleep -Seconds 20 }
+          }
+          throw "innosetup install failed on all attempts"
+
+      - name: Build installer and stage artifacts
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "ISCC.exe not found" }
+          & $iscc "/DAppVersion=$ver" "installer\CryptoRtd.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $exe = "installer\output\CryptoRtdSetup-$ver.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "installer was not produced: $exe" }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $exe -Destination dist
+          # Stable, version-less copy for releases/latest/download/CryptoRtdSetup.exe
+          Copy-Item -LiteralPath $exe -Destination "dist\CryptoRtdSetup.exe" -Force
+          Copy-Item -LiteralPath 'src\CryptoRtdXll\bin\Release\net48\publish\CryptoRtdXll64-packed.xll' -Destination dist
+          Copy-Item -LiteralPath 'src\CryptoRtdXll\bin\Release\net48\publish\CryptoRtdXll-packed.xll' -Destination dist
+          Copy-Item -LiteralPath 'samples\CryptoRtd-Sample.xlsx' -Destination dist
+          Copy-Item -LiteralPath 'README.md' -Destination dist
+          Copy-Item -LiteralPath 'LICENSE' -Destination dist
+          Get-ChildItem dist | Format-Table Name, Length -AutoSize
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-rtd-xll
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

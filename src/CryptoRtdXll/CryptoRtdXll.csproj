@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CryptoRtdXll</AssemblyName>
+    <RootNamespace>CryptoRtdXll</RootNamespace>
+    <AssemblyTitle>CryptoRtd Excel-DNA Add-in</AssemblyTitle>
+    <Product>CryptoRtd XLL</Product>
+    <Description>Single-file Excel-DNA XLL exposing Binance market data through RTD.</Description>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ExcelDna.AddIn" Version="1.9.0-beta2" />
+    <PackageReference Include="ExcelDna.Integration" Version="1.9.0-beta2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <ProjectReference Include="..\..\vendor\Binance.Net\Binance.Net\Binance.Net.csproj" />
+    <ProjectReference Include="..\..\vendor\CryptoExchange.Net\CryptoExchange.Net\CryptoExchange.Net.csproj" />
+  </ItemGroup>
+
+</Project>

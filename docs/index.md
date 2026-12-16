@@ -1,0 +1,98 @@
+# CryptoRtd XLL
+
+**Cotações da Binance em tempo real no Excel, em um único arquivo `.xll`.**
+
+[Baixar instalador](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe){ .md-button .md-button--primary }
+[Baixar XLL 64 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll){ .md-button }
+[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx){ .md-button }
+[Ver no GitHub](https://github.com/rspadim/crypto-excel){ .md-button }
+
+---
+
+## Por que usar
+
+- **Um arquivo só:** o `.xll` (Excel-DNA) carrega dentro dele `Binance.Net`, `CryptoExchange.Net`, `Newtonsoft.Json`, `WebSocket4Net` e `SuperSocket.ClientEngine`.
+- **Sem servidor intermediário:** conexão direta via WebSocket com a Binance usando a função `RTD()` nativa do Excel.
+- **Sem admin:** o instalador é por usuário e o add-in registra o necessário em `HKCU`.
+- **Atualização automática:** os valores mudam sozinhos conforme os dados chegam da Binance.
+- **Instalador Inno Setup:** detecta Office 64/32 bits, registra o auto-load no Excel, inclui planilha de exemplo e desinstalador limpo.
+
+!!! info "Baseado no crypto-rtd"
+    Este projeto deriva do [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções no servidor RTD, migração para .NET Framework 4.8 e empacotamento como XLL único no estilo do [`RedisExcel`](https://github.com/rspadim/RedisExcel).
+
+## Instalação
+
+### Instalador (recomendado)
+
+1. Baixe o [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe).
+2. Execute o instalador e escolha a pasta (padrão `C:\CryptoRtd`).
+3. Ao final, marque para abrir a planilha de exemplo e veja os valores ao vivo.
+
+Requisitos: Windows + Excel 64 ou 32 bits + .NET Framework 4.8.
+
+Instalação silenciosa:
+
+```powershell
+CryptoRtdSetup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+```
+
+### Manual
+
+1. Baixe o XLL certo para o seu Excel:
+   - 64 bits: [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll)
+   - 32 bits: [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll)
+2. No Excel: **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir → Procurar...** e selecione o `.xll`.
+
+## Fórmulas
+
+```excel
+=RTD("crypto",,"BINANCE","BTCUSDT","BID")
+=RTD("crypto",,"BINANCE","BTCUSDT","ASK")
+=RTD("crypto",,"BINANCE","BTCUSDT","SPREAD")
+=RTD("crypto",,"BINANCE_DEPTH","BTCUSDT","BID_DEPTH",0)
+=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",0,"CLOSE")
+=RTD("crypto",,"BINANCE_TRADE","BTCUSDT","PRICE")
+=RTD("crypto",,"CLOCK")
+```
+
+### Origens e campos
+
+| Origem | Sintaxe | Campos testados |
+| --- | --- | --- |
+| `BINANCE` | `=RTD("crypto",,"BINANCE",simbolo,campo)` | `BID`, `ASK`, `SPREAD`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `BID_SIZE`, `ASK_SIZE`, `FIRST_ID`, `LAST_ID`, `VWAP`, `PRICE_CHANGE`, `PRICE%`, `TRADES` |
+| `BINANCE_DEPTH` | `=RTD("crypto",,"BINANCE_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` 0–9) |
+| `BINANCE_CANDLE` | `=RTD("crypto",,"BINANCE_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME` |
+| `BINANCE_TRADE` | `=RTD("crypto",,"BINANCE_TRADE",simbolo,campo)` | `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `IGNORE`, `SYMBOL` |
+| `CLOCK` | `=RTD("crypto",,"CLOCK")` | relógio interno atualizado junto com os dados |
+
+`intervalo` em `BINANCE_CANDLE`: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d.
+
+!!! warning "Limitações"
+    - `GDAX` foi descontinuado pela Coinbase e não funciona.
+    - Campos não implementados retornam `<?>` ou `<!>`.
+    - `BINANCE_24H` e `BINANCE_HISTORY` existem no código legado, mas não foram validados.
+
+## O que mudou em relação ao original
+
+- Empacotamento XLL Excel-DNA com todas as DLLs dentro do `.xll`.
+- Credenciais `BINANCE_API_KEY` / `BINANCE_SECRET` deixam de ser obrigatórias para dados públicos.
+- Correção da sintaxe/parse de `BINANCE_CANDLE` (`origin, instrument, interval, field` e também a ordem antiga).
+- Correção do parse numérico de `depth`/`interval`.
+- .NET Framework 4.8, dependências vendorizadas e `Newtonsoft.Json` 13.0.3.
+- Instalador Inno Setup, planilha de exemplo, CI/CD e esta página.
+
+## Build e CI/CD
+
+```powershell
+dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release
+iscc "/DAppVersion=1.0.0" "installer\CryptoRtd.iss"
+```
+
+O GitHub Actions compila e empacota em todo push/PR, gera o instalador, publica artefatos e cria a release automaticamente em tags `v*`. A página é publicada no GitHub Pages a cada alteração em `docs/` ou `mkdocs.yml`.
+
+## Créditos
+
+- [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) — Filip Frącz / Marc Deveaux (MIT)
+- [`mdvx/Binance.Net`](https://github.com/mdvx/Binance.Net) e [`mdvx/CryptoExchange.Net`](https://github.com/mdvx/CryptoExchange.Net) — forks de JKorf (MIT)
+- [Excel-DNA](https://excel-dna.net/) — Govert van Drimmelen (zlib)
+- [`rspadim/RedisExcel`](https://github.com/rspadim/RedisExcel) — referência de instalador/CI/CD (MIT)

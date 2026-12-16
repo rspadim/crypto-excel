@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<DnaLibrary Name="CryptoRtdXll" RuntimeVersion="v4.0">
+  <ExternalLibrary Path="CryptoRtdXll.dll" ComServer="true" LoadFromBytes="true" Pack="true" />
+  <Reference Path="Binance.Net.dll" Pack="true" />
+  <Reference Path="CryptoExchange.Net.dll" Pack="true" />
+  <Reference Path="Newtonsoft.Json.dll" Pack="true" />
+  <Reference Path="WebSocket4Net.dll" Pack="true" />
+  <Reference Path="SuperSocket.ClientEngine.dll" Pack="true" />
+</DnaLibrary>
