@@ -30,7 +30,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8.
 Instalação silenciosa:
 
 ```powershell
-CryptoRtdSetup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
 ```
 
 Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho *Uninstall CryptoRtd* no Menu Iniciar.
@@ -60,6 +60,11 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 | `BINANCE_DEPTH` | `=RTD("crypto",,"BINANCE_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` de 0 a 9) |
 | `BINANCE_CANDLE` | `=RTD("crypto",,"BINANCE_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME` |
 | `BINANCE_TRADE` | `=RTD("crypto",,"BINANCE_TRADE",simbolo,campo)` | `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `IGNORE`, `SYMBOL` |
+| `COINBASE` | `=RTD("crypto",,"COINBASE",simbolo,campo)` | `BID`, `ASK`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `LAST_SIZE`, `SIDE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `VOL_30D`, `TRADE_ID`, `TIME`, `SYMBOL` (símbolo no formato `BTC-USD`) |
+| `BINANCE_FUTURES` | `=RTD("crypto",,"BINANCE_FUTURES",simbolo,campo)` | Ticker: `BID`, `ASK`, `LAST`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `PRICE_CHANGE`, `PRICE%`, `SPREAD`; mark price: `MARK_PRICE`, `INDEX_PRICE`, `FUNDING_RATE`, `NEXT_FUNDING_TIME`, `SETTLE_PRICE` |
+| `BINANCE_FUTURES_DEPTH` | `=RTD("crypto",,"BINANCE_FUTURES_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` 0–9) |
+| `BINANCE_FUTURES_CANDLE` | `=RTD("crypto",,"BINANCE_FUTURES_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME` |
+| `BINANCE_FUTURES_TRADE` | `=RTD("crypto",,"BINANCE_FUTURES_TRADE",simbolo,campo)` | `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `TRADE_ID`, `SYMBOL` |
 | `CLOCK` | `=RTD("crypto",,"CLOCK")` | relógio interno atualizado junto com os dados |
 
 `intervalo` para `BINANCE_CANDLE`: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d.
@@ -67,9 +72,23 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 Observações:
 
 - O campo `crypto` é o ProgId registrado automaticamente pelo XLL ao carregar no Excel (via `HKCU`), sem admin.
-- `GDAX` foi descontinuado pela Coinbase e não é suportado.
+- `COINBASE` usa o feed público `wss://ws-feed.exchange.coinbase.com` (`GDAX` é aceito como alias legado).
+- Futuros: `BINANCE_FUTURES*` usa USDⓈ-M (`fstream.binance.com`); `BINANCE_FUTURES_COIN*` cobre COIN-M (`dstream.binance.com`). `BINANCE_FUTURES_USDM` e `BINANCE_FUTURES_COINM` são aliases.
 - Campos não implementados retornam `<?>` ou `<!>`.
 - `BINANCE_24H` e `BINANCE_HISTORY` existem no código legado, mas não foram validados nesta versão.
+
+## Logs e diagnóstico
+
+O XLL grava um log de diagnóstico com NLog em:
+
+```text
+%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log
+```
+
+- Rotação automática: arquivo diário e a cada **10 MB**; os arquivos anteriores vão para `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias** (máximo de 10 arquivos de arquivo morto).
+- Variáveis de ambiente opcionais: `CRYPTORTD_LOG_DIR` (diretório alternativo) e `CRYPTORTD_LOG_LEVEL` (`Info` por padrão; `Debug` mostra detalhes de subscribe/stream; também aceita `Trace`, `Warn`, `Error`, `Fatal`, `Off`).
+- O log registra versão/bitness/caminho do XLL, `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, cada `ConnectData`/`DisconnectData` (argumentos e valor retornado), conexões/reconexões/fechamentos e erros de WebSocket, falhas de subscribe, exceções não tratadas e a linha `First value path=...` quando o primeiro valor chega para cada assinatura.
+- Para diagnosticar uma célula com `#N/A`, `N/A` ou `<?>`: reproduza o problema, feche o Excel e envie o `cryptortd.log` (e a pasta `archive`, se existir). Se o log não existir, o XLL não chegou a ser carregado pelo Excel (verifique Suplementos do Excel / bloqueio do arquivo / bitness 32 ou 64).
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
 
@@ -94,10 +113,10 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.0.0" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.1.0" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.0.0.exe`.
+Gera `installer\output\CryptoRtdSetup-1.1.0.exe`.
 
 ## CI/CD
 

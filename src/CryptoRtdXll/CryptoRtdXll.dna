@@ -6,4 +6,5 @@
   <Reference Path="Newtonsoft.Json.dll" Pack="true" />
   <Reference Path="WebSocket4Net.dll" Pack="true" />
   <Reference Path="SuperSocket.ClientEngine.dll" Pack="true" />
+  <Reference Path="NLog.dll" Pack="true" />
 </DnaLibrary>

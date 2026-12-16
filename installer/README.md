@@ -10,18 +10,20 @@ Instalador [Inno Setup 6](https://jrsoftware.org/isinfo.php) por usuário (sem a
 4. Copia a planilha de exemplo `CryptoRtd-Sample.xlsx` e o `LEIA-ME.md`.
 5. Opcionalmente abre a planilha de exemplo ao final.
 
-O XLL é autocontido: todas as DLLs gerenciadas (Binance.Net, CryptoExchange.Net, Newtonsoft.Json, WebSocket4Net, SuperSocket.ClientEngine) já estão empacotadas dentro do `.xll`.
+Os logs de diagnóstico do XLL ficam em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (rotação diária/10 MB, retenção de 10 dias).
+
+O XLL é autocontido: todas as DLLs gerenciadas (Binance.Net, CryptoExchange.Net, Newtonsoft.Json, WebSocket4Net, SuperSocket.ClientEngine e NLog) já estão empacotadas dentro do `.xll`.
 
 ## Modo silencioso
 
 ```powershell
-CryptoRtdSetup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
 ```
 
 Para não registrar o auto-load:
 
 ```powershell
-CryptoRtdSetup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd" /TASKS=""
+CryptoRtdSetup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd" /TASKS=""
 ```
 
 ## Desinstalação
@@ -31,9 +33,9 @@ O desinstalador remove o add-in do auto-load do Excel, apaga o ProgId `crypto` e
 ## Build
 
 ```powershell
-iscc "/DAppVersion=1.0.0" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.1.0" "installer\CryptoRtd.iss"
 ```
 
-Saída: `installer\output\CryptoRtdSetup-1.0.0.exe`.
+Saída: `installer\output\CryptoRtdSetup-1.1.0.exe`.
 
 No CI, `CryptoRtdSetup.exe` (cópia sem versão) também é publicado na release para o link estável `releases/latest/download/CryptoRtdSetup.exe`.

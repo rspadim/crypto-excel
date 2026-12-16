@@ -9,11 +9,13 @@ using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 using CryptoRtdXll;
+using NLog;
 
 namespace CryptoRtd
 {
     class BinanceAdapter
     {
+        static readonly ILogger Log = RtdLog.For("Binance");
         public const string BINANCE = "BINANCE";
         public const string BINANCE_24H = "BINANCE_24H";
         public const string BINANCE_CANDLE = "BINANCE_CANDLE";
@@ -47,26 +49,30 @@ namespace CryptoRtd
                 credentials = new CryptoExchange.Net.Authentication.ApiCredentials(BINANCE_API_KEY, BINANCE_SECRET);
 
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            var logWriter = new RtdLogTextWriter("BinanceNet");
             BinanceSocketClient.SetDefaultOptions(new BinanceSocketClientOptions()
             {
                 ApiCredentials = credentials,
-                //    LogVerbosity = CryptoExchange.Net.Logging.LogVerbosity.Debug,
-                //    LogWriters = { Console.Out }
+                LogVerbosity = CryptoExchange.Net.Logging.LogVerbosity.Warning,
+                LogWriters = { logWriter }
             });
 
             BinanceClient.SetDefaultOptions(new BinanceClientOptions()
             {
                 ApiCredentials = credentials,
-                LogVerbosity = CryptoExchange.Net.Logging.LogVerbosity.Debug,
-                LogWriters = { Console.Out }
+                LogVerbosity = CryptoExchange.Net.Logging.LogVerbosity.Warning,
+                LogWriters = { logWriter }
             });
 
             socketClient = new BinanceSocketClient();
+            Log.Info("Binance adapter initialized (credentials={0})", credentials != null ? "configured" : "public");
         }
 
         internal void UnsubscribeAllStreams()
         {
-            socketClient.UnsubscribeAllStreams();
+            Log.Info("Unsubscribing all Binance streams");
+            try { socketClient.UnsubscribeAllStreams(); }
+            catch (Exception ex) { Log.Warn(ex, "UnsubscribeAllStreams failed"); }
         }
 
         private object CacheResult(string origin, string instrument, string field, object value)
@@ -90,11 +96,12 @@ namespace CryptoRtd
 
         public object Subscribe(string origin, string instrument, string field, int num)
         {
+            Log.Debug("Subscribe origin={0} instrument={1} field={2} num={3}", origin, instrument, field, num);
             switch (origin)
             {
                 case BINANCE:
                     if (field.Equals(RtdFields.DRIFT))
-                        return SubscribeDrift();
+                        return SubscribeDrift(instrument);
                     else 
                         return SubscribeTick(instrument, field);
 
@@ -130,34 +137,45 @@ namespace CryptoRtd
         [Obsolete]
         private async void GetPriceAsync(string instrument, string field)
         {
-            using (var client = new BinanceClient())
+            try
             {
-                CallResult<BinancePrice> result = await client.GetPriceAsync(instrument);
-
-                if (result.Success)
+                using (var client = new BinanceClient())
                 {
-                    var data = result.Data;
-                    switch (field)
+                    CallResult<BinancePrice> result = await client.GetPriceAsync(instrument);
+
+                    if (result.Success)
                     {
-                        case RtdFields.PRICE: CacheResult(BINANCE, instrument, field, data.Price); break;
-                        case RtdFields.SYMBOL: CacheResult(BINANCE, instrument, field, data.Symbol); break;
-                        default:
-                            CacheResult(BINANCE, instrument, field, SubscriptionManager.UnsupportedField); break;
+                        var data = result.Data;
+                        switch (field)
+                        {
+                            case RtdFields.PRICE: CacheResult(BINANCE, instrument, field, data.Price); break;
+                            case RtdFields.SYMBOL: CacheResult(BINANCE, instrument, field, data.Symbol); break;
+                            default:
+                                CacheResult(BINANCE, instrument, field, SubscriptionManager.UnsupportedField); break;
+                        }
+                    }
+                    else
+                    {
+                        Log.Warn("GetPrice failed instrument={0} error={1}", instrument, result.Error != null ? result.Error.Message : "<null>");
+                        CacheResult(BINANCE, instrument, field, result.Error != null ? result.Error.Message : "ERROR");
                     }
                 }
-                else
-                    CacheResult(BINANCE, instrument, field, result.Error.Message);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "GetPrice exception instrument={0}", instrument);
             }
         }
 
-        private TimeSpan SubscribeDrift()
+        private TimeSpan SubscribeDrift(string instrument)
         {
             using (var client = new BinanceClient())
             {
-                DateTime server = client.GetServerTime().Data.ToLocalTime();
+                var result = client.GetServerTime();
+                DateTime server = result.Data.ToLocalTime();
                 DateTime after = DateTime.Now.ToLocalTime();
                 TimeSpan drift = after.Subtract(server);
-                CacheResult(BINANCE, null, RtdFields.DRIFT, drift);
+                CacheResult(BINANCE, instrument, RtdFields.DRIFT, drift);
 
                 return drift;
             }
@@ -165,11 +183,16 @@ namespace CryptoRtd
 
         private async void Get24HPriceAsync(string instrument, string field)
         {
-            using (var client = new BinanceClient())
+            try
             {
-                CallResult<Binance24HPrice> result = await client.Get24HPriceAsync(instrument);
+                using (var client = new BinanceClient())
+                {
+                    CallResult<Binance24HPrice> result = await client.Get24HPriceAsync(instrument);
+                    if (!result.Success)
+                        Log.Warn("Get24HPrice failed instrument={0} error={1}", instrument,
+                            result.Error != null ? result.Error.Message : "<null>");
 
-                if (result.Success)
+                    if (result.Success)
                 {
                     var data = result.Data;
                     switch (field)
@@ -202,15 +225,21 @@ namespace CryptoRtd
                         default:
                             CacheResult(BINANCE_24H, instrument, field, SubscriptionManager.UnsupportedField); break;
                     }
+                    }
+                    else
+                        CacheResult(BINANCE_24H, instrument, field, result.Error != null ? result.Error.Message : "ERROR");
                 }
-                else
-                    CacheResult(BINANCE_24H, instrument, field, result.Error.Message);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Get24HPrice exception instrument={0}", instrument);
             }
         }
 
         private void CacheTick(BinanceStreamTick data)
         {
             var instrument = data.Symbol;
+            CacheResult( BINANCE, instrument, RtdFields.SYMBOL, data.Symbol);
             CacheResult( BINANCE, instrument, RtdFields.FIRST_ID, data.FirstTradeId);
             CacheResult( BINANCE, instrument, RtdFields.LAST_ID, data.LastTradeId);
             CacheResult( BINANCE, instrument, RtdFields.QUOTE_VOL, data.TotalTradedQuoteAssetVolume);
@@ -223,6 +252,13 @@ namespace CryptoRtd
 
             CacheResult( BINANCE, instrument, RtdFields.LOW, data.LowPrice);
             CacheResult( BINANCE, instrument, RtdFields.HIGH, data.HighPrice);
+            CacheResult( BINANCE, instrument, RtdFields.LAST, data.CurrentDayClosePrice);
+            CacheResult( BINANCE, instrument, RtdFields.PRICE, data.CurrentDayClosePrice);
+            CacheResult( BINANCE, instrument, RtdFields.LAST_SIZE, data.CloseTradesQuantity);
+            CacheResult( BINANCE, instrument, RtdFields.OPEN, data.OpenPrice);
+            CacheResult( BINANCE, instrument, RtdFields.OPEN_TIME, data.StatisticsOpenTime.ToLocalTime());
+            CacheResult( BINANCE, instrument, RtdFields.CLOSE, data.CurrentDayClosePrice);
+            CacheResult( BINANCE, instrument, RtdFields.CLOSE_TIME, data.StatisticsCloseTime.ToLocalTime());
 
             CacheResult( BINANCE, instrument, RtdFields.VWAP, data.WeightedAverage);
             CacheResult( BINANCE, instrument, RtdFields.PRICE_PCT, data.PriceChangePercentage / 100);
@@ -237,6 +273,7 @@ namespace CryptoRtd
             var instrument = data.Symbol;
             switch (field)
             {
+                case RtdFields.SYMBOL: return data.Symbol;
                 case RtdFields.FIRST_ID: return data.FirstTradeId;
                 case RtdFields.LAST_ID: return data.LastTradeId;
                 case RtdFields.QUOTE_VOL: return data.TotalTradedQuoteAssetVolume;
@@ -249,6 +286,13 @@ namespace CryptoRtd
 
                 case RtdFields.LOW: return data.LowPrice;
                 case RtdFields.HIGH: return data.HighPrice;
+                case RtdFields.LAST: return data.CurrentDayClosePrice;
+                case RtdFields.PRICE: return data.CurrentDayClosePrice;
+                case RtdFields.LAST_SIZE: return data.CloseTradesQuantity;
+                case RtdFields.OPEN: return data.OpenPrice;
+                case RtdFields.OPEN_TIME: return data.StatisticsOpenTime.ToLocalTime();
+                case RtdFields.CLOSE: return data.CurrentDayClosePrice;
+                case RtdFields.CLOSE_TIME: return data.StatisticsCloseTime.ToLocalTime();
 
                 case RtdFields.VWAP: return data.WeightedAverage;
                 case RtdFields.PRICE_PCT: return data.PriceChangePercentage / 100;
@@ -276,11 +320,20 @@ namespace CryptoRtd
             else
             {
                 SubscribedTick.Add(instrument, true);
+                Log.Info("Subscribing Binance ticker instrument={0}", instrument);
                 var successSymbol = socketClient.SubscribeToSymbolTicker(instrument, (BinanceStreamTick data) =>
                 {
-                    TickCache[key] = data;
-                    CacheTick(data);
+                    try
+                    {
+                        TickCache[key] = data;
+                        CacheTick(data);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Error processing Binance ticker instrument={0}", instrument);
+                    }
                 });
+                LogSubscribeResult("ticker", instrument, successSymbol);
                 return SubscriptionManager.UninitializedValue;
             }
         }
@@ -362,12 +415,30 @@ namespace CryptoRtd
             else
             {
                 SubscribedDepth.Add(key, true);
-                Task.Run(() => socketClient.SubscribeToPartialBookDepthStream(instrument, 10, (BinanceStreamOrderBook stream) =>
+                Log.Info("Subscribing Binance depth instrument={0}", instrument);
+                Task.Run(() =>
+                {
+                    try
                     {
-                        DepthCache[key] = stream;
-                        CacheOrderBook(stream);
-                    })
-                );
+                        var result = socketClient.SubscribeToPartialBookDepthStream(instrument, 10, (BinanceStreamOrderBook stream) =>
+                        {
+                            try
+                            {
+                                DepthCache[key] = stream;
+                                CacheOrderBook(stream);
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Error(ex, "Error processing Binance depth instrument={0}", instrument);
+                            }
+                        });
+                        LogSubscribeResult("depth", instrument, result);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Failed to subscribe Binance depth instrument={0}", instrument);
+                    }
+                });
                 return SubscriptionManager.UninitializedValue;
             }
         }
@@ -375,6 +446,7 @@ namespace CryptoRtd
         private void CacheTrade(BinanceStreamAggregatedTrade stream)
         {
             var instrument = stream.Symbol;
+            CacheResult(BINANCE_TRADE, instrument, RtdFields.SYMBOL, stream.Symbol);
             //CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_ID, stream.TradeId);
             CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_ID, stream.AggregatedTradeId);
             CacheResult(BINANCE_TRADE, instrument, RtdFields.PRICE, stream.Price);
@@ -422,12 +494,30 @@ namespace CryptoRtd
             else
             {
                 SubscribedTrade.Add(key, true);
-                Task.Run(()=> socketClient.SubscribeToAggregatedTradesStream (instrument, (BinanceStreamAggregatedTrade stream) =>
+                Log.Info("Subscribing Binance trade instrument={0}", instrument);
+                Task.Run(() =>
+                {
+                    try
                     {
-                        TradeCache[key] = stream;
-                        CacheTrade(stream);
-                    })
-                );
+                        var result = socketClient.SubscribeToAggregatedTradesStream(instrument, (BinanceStreamAggregatedTrade stream) =>
+                        {
+                            try
+                            {
+                                TradeCache[key] = stream;
+                                CacheTrade(stream);
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Error(ex, "Error processing Binance trade instrument={0}", instrument);
+                            }
+                        });
+                        LogSubscribeResult("aggTrade", instrument, result);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Failed to subscribe Binance trade instrument={0}", instrument);
+                    }
+                });
                 return SubscriptionManager.UninitializedValue;
             }
         }
@@ -436,6 +526,7 @@ namespace CryptoRtd
         {
             var instrument = stream.Symbol;
             var data = stream.Data;
+            CacheResult(BINANCE_CANDLE, instrument, RtdFields.SYMBOL, interval, stream.Symbol);
             CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT, interval,stream.Event);
             CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT_TIME, interval, stream.EventTime.ToLocalTime());
 
@@ -457,6 +548,24 @@ namespace CryptoRtd
             CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_VOL, interval, data.TakerBuyBaseAssetVolume);
             CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_QUOTE_VOL, interval, data.TakerBuyQuoteAssetVolume);
         }
+        private void LogSubscribeResult(string kind, string instrument, CallResult<BinanceStreamSubscription> result)
+        {
+            if (result == null)
+            {
+                Log.Error("Binance {0} subscribe returned null instrument={1}", kind, instrument);
+                return;
+            }
+            if (result.Success)
+            {
+                Log.Info("Binance {0} subscribed instrument={1}", kind, instrument);
+            }
+            else
+            {
+                Log.Error("Binance {0} subscribe failed instrument={1} error={2}", kind, instrument,
+                    result.Error != null ? result.Error.Message : "<null>");
+            }
+        }
+
         private object DecodeCandle(BinanceStreamKlineData stream, string field)
         {
             var data = stream.Data;
@@ -503,11 +612,30 @@ namespace CryptoRtd
                 KlineInterval klineInterval = (KlineInterval)interval;
 
                 SubscribedCandle.Add(key, true);
-                Task.Run(() => socketClient.SubscribeToKlineStream(instrument, klineInterval, (stream) =>
-                   {
-                       CandleCache[key] = stream;
-                       CacheCandle(stream, interval);
-                   }));
+                Log.Info("Subscribing Binance candle instrument={0} interval={1}", instrument, interval);
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        var result = socketClient.SubscribeToKlineStream(instrument, klineInterval, (stream) =>
+                        {
+                            try
+                            {
+                                CandleCache[key] = stream;
+                                CacheCandle(stream, interval);
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Error(ex, "Error processing Binance candle instrument={0} interval={1}", instrument, interval);
+                            }
+                        });
+                        LogSubscribeResult("kline", instrument, result);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Failed to subscribe Binance candle instrument={0} interval={1}", instrument, interval);
+                    }
+                });
                 return SubscriptionManager.UninitializedValue;
             }
         }
@@ -536,7 +664,9 @@ namespace CryptoRtd
             var key = instrument;
             SubscribedHistoricTrades[key] = true;
 
-            Task.Run( () =>
+            Task.Run(() =>
+            {
+                try
                 {
                     using (var client = new BinanceClient())
                     {
@@ -546,19 +676,26 @@ namespace CryptoRtd
                         if (result.Success)
                         {
                             HistoricTradesCache[key] = result.Data;
-                            CacheHistoricTrades(instrument, field, result.Data);
+                            CacheHistoricTrades(instrument, field, limit, result.Data);
                         }
                         else
                         {
-                            CacheResult(BINANCE_HISTORY, instrument, field, limit, result.Error.Message);
+                            Log.Warn("GetHistoricalTrades failed instrument={0} error={1}", instrument,
+                                result.Error != null ? result.Error.Message : "<null>");
+                            CacheResult(BINANCE_HISTORY, instrument, field, limit,
+                                result.Error != null ? result.Error.Message : "ERROR");
                         }
                     }
                 }
-            );
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "GetHistoricalTrades exception instrument={0}", instrument);
+                }
+            });
         }
-        private void CacheHistoricTrades(string instrument, string field, BinanceRecentTrade[] data)
+        private void CacheHistoricTrades(string instrument, string field, int limit, BinanceRecentTrade[] data)
         {
-            CacheResult(BINANCE_HISTORY, instrument, field, data.Length, DecodeHistoricTrade(instrument, data, field));
+            CacheResult(BINANCE_HISTORY, instrument, field, limit, DecodeHistoricTrade(instrument, data, field));
         }
 
         private object DecodeHistoricTrade(string instrument, BinanceRecentTrade[] arr, string field)

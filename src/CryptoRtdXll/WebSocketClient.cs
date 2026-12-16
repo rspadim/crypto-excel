@@ -1,4 +1,6 @@
 ﻿using Newtonsoft.Json.Linq;
+using NLog;
+using CryptoRtdXll;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -22,6 +24,7 @@ namespace CryptoRtd
 
     public abstract class WebSocketClientBase
     {
+        protected static readonly ILogger Log = RtdLog.For("WebSocket");
         static readonly Random _random = new Random();
         readonly EventWaitHandle _waitHandle;
         protected readonly Uri _endpoint;
@@ -56,13 +59,15 @@ namespace CryptoRtd
                             }
                             catch (OperationCanceledException)
                             {
-                                // User requested a stop. Do nothing.
+                                Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
                                 break;
                             }
-                            catch
+                            catch (Exception ex)
                             {
-                                // Keep spinning  
-                                Thread.Sleep(TimeSpan.FromSeconds(2 * _random.Next(1, 5)));
+                                int delaySeconds = 2 * _random.Next(1, 5);
+                                Log.Error(ex, "WebSocket receive loop failed endpoint={0}; retrying in {1}s",
+                                    _endpoint, delaySeconds);
+                                Thread.Sleep(TimeSpan.FromSeconds(delaySeconds));
                             }
                         }
                     });
@@ -88,6 +93,8 @@ namespace CryptoRtd
 
                     if (result.CloseStatus.HasValue)
                     {
+                        Log.Info("WebSocket closed by remote endpoint={0} status={1} description={2}",
+                            _endpoint, result.CloseStatus.Value, result.CloseStatusDescription);
                         break;
                     }
 
@@ -105,9 +112,12 @@ namespace CryptoRtd
 
         protected virtual async Task EnsureConnection()
         {
+            Log.Info("WebSocket connecting endpoint={0}", _endpoint);
             _socket = new ClientWebSocket();
             await _socket.ConnectAsync(_endpoint, _cancellationTokenSource.Token);
+            Log.Info("WebSocket connected endpoint={0}", _endpoint);
             await ResubscribeInstruments();
+            Log.Info("WebSocket resubscribed endpoint={0}", _endpoint);
             FireSocketReconnected();
         }
 
@@ -115,6 +125,7 @@ namespace CryptoRtd
 
         public void Disconnect()
         {
+            Log.Info("WebSocket disconnecting endpoint={0}", _endpoint);
             _cancellationTokenSource.Cancel();
             lock (_cancellationTokenSource)
             {
@@ -158,8 +169,8 @@ namespace CryptoRtd
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine(ex);
-                    Console.WriteLine(message);
+                    Log.Warn(ex, "Failed to parse WebSocket message endpoint={0} length={1} preview={2}",
+                        _endpoint, message.Length, RtdLog.Truncate(message, 300));
                 }
 
                 if (o != null)
@@ -193,6 +204,20 @@ namespace CryptoRtd
         public Task SendStringAsync(string message)
         {
             return SendStringAsync(_socket, message);
+        }
+    }
+
+    /// <summary>
+    /// Raw JSON WebSocket stream client (no subscribe message, fixed URL).
+    /// Used by Binance USD-M/COIN-M futures streams.
+    /// </summary>
+    public class RawWebSocketClient : WebSocketClientBase
+    {
+        public RawWebSocketClient(Uri endpoint) : base(endpoint) { }
+
+        protected override Task ResubscribeInstruments()
+        {
+            return Task.FromResult(0);
         }
     }
 
@@ -230,6 +255,7 @@ namespace CryptoRtd
                 subscribeTheseInstruments = _subscribedInstruments.ToArray();
             }
 
+            Log.Debug("Gdax SubscribeTickers sending products=[{0}]", string.Join(",", instruments));
             var msg = new JObject();
             msg["type"] = "subscribe";
             msg["channels"] = new JArray("ticker");
