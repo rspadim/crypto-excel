@@ -1,9 +1,12 @@
 # CryptoRtd XLL
 
-**Cotações da Binance em tempo real no Excel, em um único arquivo `.xll`.**
+**Cotações da Binance (spot e futuros) e Coinbase em tempo real no Excel, em um único arquivo `.xll`.**
 
-[Baixar instalador](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe){ .md-button .md-button--primary }
+**Versão atual: [v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0)** — logs de diagnóstico, Coinbase e Binance Futures.
+
+[Baixar instalador v1.1.0](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe){ .md-button .md-button--primary }
 [Baixar XLL 64 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll){ .md-button }
+[Baixar XLL 32 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll){ .md-button }
 [Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx){ .md-button }
 [Ver no GitHub](https://github.com/rspadim/crypto-excel){ .md-button }
 
@@ -11,7 +14,7 @@
 
 ## Por que usar
 
-- **Um arquivo só:** o `.xll` (Excel-DNA) carrega dentro dele `Binance.Net`, `CryptoExchange.Net`, `Newtonsoft.Json`, `WebSocket4Net` e `SuperSocket.ClientEngine`.
+- **Um arquivo só:** o `.xll` (Excel-DNA) carrega dentro dele `Binance.Net`, `CryptoExchange.Net`, `Newtonsoft.Json`, `WebSocket4Net`, `SuperSocket.ClientEngine` e `NLog`.
 - **Sem servidor intermediário:** conexão direta via WebSocket com a Binance usando a função `RTD()` nativa do Excel.
 - **Sem admin:** o instalador é por usuário e o add-in registra o necessário em `HKCU`.
 - **Atualização automática:** os valores mudam sozinhos conforme os dados chegam da Binance.
@@ -19,6 +22,17 @@
 
 !!! info "Baseado no crypto-rtd"
     Este projeto deriva do [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções no servidor RTD, migração para .NET Framework 4.8 e empacotamento como XLL único no estilo do [`RedisExcel`](https://github.com/rspadim/RedisExcel).
+
+## Download (v1.1.0)
+
+| Arquivo | Link direto | Link estável (sempre a última release) |
+| --- | --- | --- |
+| Instalador (detecta Office 64/32 bits) | [`CryptoRtdSetup-1.1.0.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
+| XLL Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
+| XLL Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
+| Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
+
+Notas da versão: [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [release v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0).
 
 ## Instalação
 

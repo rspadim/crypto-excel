@@ -4,7 +4,7 @@
 [![Deploy Pages](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml/badge.svg)](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Add-in Excel em **um único `.xll`** (Excel-DNA) que expõe cotações da **Binance** em tempo real via WebSocket usando a função `RTD()` do Excel — sem instalar servidor, sem registrar COM manualmente e sem DLLs soltas.
+Add-in Excel em **um único `.xll`** (Excel-DNA) que expõe cotações da **Binance** (spot e futuros) e **Coinbase** em tempo real via WebSocket usando a função `RTD()` do Excel — sem instalar servidor, sem registrar COM manualmente e sem DLLs soltas.
 
 Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções e empacotamento XLL.
 
@@ -12,7 +12,9 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe
+**Versão atual:** [v1.1.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.0)
+
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.1.0](https://github.com/rspadim/crypto-excel/releases/download/v1.1.0/CryptoRtdSetup-1.1.0.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
