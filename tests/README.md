@@ -1,4 +1,4 @@
-﻿# Testes automatizados (CryptoRtd)
+# Testes automatizados (CryptoRtd)
 
 Testes persistentes em .NET Framework 4.8, determinísticos/offline por padrão, para:
 

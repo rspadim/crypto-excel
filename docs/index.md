@@ -1,4 +1,4 @@
-﻿# Cotações de criptomoedas ao vivo no seu Excel
+# Cotações de criptomoedas ao vivo no seu Excel
 
 **Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
