@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net48</TargetFramework>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <LangVersion>latest</LangVersion>
     <AssemblyName>CryptoRtdXll</AssemblyName>
     <RootNamespace>CryptoRtdXll</RootNamespace>

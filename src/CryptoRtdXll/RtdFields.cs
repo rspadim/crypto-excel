@@ -54,8 +54,6 @@ namespace CryptoRtd
         public const string TRADE_ID = "TRADE_ID";
         public const string QUANTITY = "QUANTITY";
         public const string TRADE_TIME = "TRADE_TIME";
-        public const string BUYER_ORDER_ID = "BUYER_ORDER_ID";
-        public const string SELLER_ORDER_ID = "SELLER_ORDER_ID";
         public const string BUYER_IS_MAKER = "BUYER_IS_MAKER";
         public const string IGNORE = "IGNORE";
 
@@ -76,8 +74,9 @@ namespace CryptoRtd
 
         // Futures / Coinbase extra field names (metadata only).
         public static readonly string[] EXTRA_FIELDS = {
-            "MARK_PRICE", "INDEX_PRICE", "FUNDING_RATE", "NEXT_FUNDING_TIME", "SETTLE_PRICE",
-            "SIDE", "VOL_30D", "OPEN_24H", "HIGH_24H", "LOW_24H", "VOLUME_24H", "VOLUME_30D"
+            "TIME", "MARK_PRICE", "INDEX_PRICE", "FUNDING_RATE", "NEXT_FUNDING_TIME", "SETTLE_PRICE",
+            "SIDE", "VOL_30D", "OPEN_24H", "HIGH_24H", "LOW_24H", "VOLUME_24H", "VOLUME_30D",
+            "LAST_PRICE", "LAST_SIDE"
         };
 
         public static string[] ALL_FIELDS

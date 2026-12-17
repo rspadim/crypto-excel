@@ -18,14 +18,29 @@ namespace CryptoExchange.Net.Implementation
         protected WebSocket socket;
         protected Log log;
         protected object socketLock = new object();
+        protected volatile bool disposed;
 
         protected readonly List<Action<Exception>> errorhandlers = new List<Action<Exception>>();
         protected readonly List<Action> openhandlers = new List<Action>();
         protected readonly List<Action> closehandlers = new List<Action>();
         protected readonly List<Action<string>> messagehandlers = new List<Action<string>>();
 
-        public bool IsClosed => socket.State == WebSocketState.Closed;
-        public bool IsOpen => socket.State == WebSocketState.Open;
+        public bool IsClosed
+        {
+            get
+            {
+                var s = socket;
+                return s == null || s.State == WebSocketState.Closed;
+            }
+        }
+        public bool IsOpen
+        {
+            get
+            {
+                var s = socket;
+                return s != null && s.State == WebSocketState.Open;
+            }
+        }
 
         public bool PingConnection
         {
@@ -81,78 +96,114 @@ namespace CryptoExchange.Net.Implementation
         protected static void Handle(List<Action> handlers)
         {
             foreach (var handle in new List<Action>(handlers))
-                handle?.Invoke();
+            {
+                try { handle?.Invoke(); } catch { }
+            }
         }
 
         protected void Handle<T>(List<Action<T>> handlers, T data)
         {
             foreach (var handle in new List<Action<T>>(handlers))
-                handle?.Invoke(data);
+            {
+                try { handle?.Invoke(data); } catch { }
+            }
         }
 
         public async Task Close()
         {
             await Task.Run(() =>
             {
+                WebSocket sock;
                 lock (socketLock)
                 {
-                    if (socket == null || IsClosed)
+                    if (disposed || socket == null || socket.State == WebSocketState.Closed)
                         return;
-
-                    log.Write(LogVerbosity.Debug, "Closing websocket");
-                    ManualResetEvent evnt = new ManualResetEvent(false);
-                    var handler = new EventHandler((o, a) => evnt.Set());
-                    socket.Closed += handler;
-                    socket.Close();
+                    sock = socket;
+                }
+                log.Write(LogVerbosity.Debug, "Closing websocket");
+                ManualResetEvent evnt = new ManualResetEvent(false);
+                EventHandler handler = (o, a) =>
+                {
+                    try { evnt.Set(); } catch { }
+                };
+                try
+                {
+                    sock.Closed += handler;
+                    sock.Close();
                     bool triggered = evnt.WaitOne(1500);
-                    socket.Closed -= handler;
-
                     if (!triggered)
                         log.Write(LogVerbosity.Debug, "Websocket closed event did not trigger");
                     else
                         log.Write(LogVerbosity.Debug, "Websocket closed");
+                }
+                catch (Exception ex)
+                {
+                    log.Write(LogVerbosity.Debug, "Websocket close failed: " + ex.Message);
+                }
+                finally
+                {
+                    try { sock.Closed -= handler; } catch { }
+                    try { evnt.Dispose(); } catch { }
                 }
             }).ConfigureAwait(false);
         }
 
         public void Send(string data)
         {
-            socket.Send(data);
+            var s = socket;
+            if (s != null) s.Send(data);
         }
 
         public async Task<bool> Connect()
         {
             return await Task.Run(() =>
             {
+                WebSocket sock;
                 lock (socketLock)
                 {
-                    var sock = socket;
-                    if (sock == null)
+                    if (disposed || socket == null)
                         return false;
-                    log.Write(LogVerbosity.Debug, "Connecting websocket");
-                    ManualResetEvent evnt = new ManualResetEvent(false);
-                    var handler = new EventHandler((o, a) => evnt.Set());
+                    sock = socket;
+                }
+                log.Write(LogVerbosity.Debug, "Connecting websocket");
+                ManualResetEvent evnt = new ManualResetEvent(false);
+                EventHandler handler = (o, a) =>
+                {
+                    try { evnt.Set(); } catch { }
+                };
+                try
+                {
                     sock.Opened += handler;
                     sock.Closed += handler;
-                    try
+                    lock (socketLock)
                     {
-                        sock.Open();
-                        if (!evnt.WaitOne(10000))
-                        {
-                            log.Write(LogVerbosity.Warning, "Websocket connection timed out after 10s");
-                            try { sock.Close(); } catch { }
+                        if (disposed || !ReferenceEquals(socket, sock))
                             return false;
-                        }
                     }
-                    catch (Exception ex)
+                    sock.Open();
+                    int waited = 0;
+                    bool signaled = false;
+                    while (waited < 10000)
                     {
-                        log.Write(LogVerbosity.Warning, "Websocket connect failed: " + ex.Message);
+                        if (disposed || !ReferenceEquals(socket, sock))
+                            break;
+                        if (evnt.WaitOne(50))
+                        {
+                            signaled = true;
+                            break;
+                        }
+                        waited += 50;
+                    }
+                    if (disposed || !ReferenceEquals(socket, sock))
+                    {
+                        log.Write(LogVerbosity.Debug, "Websocket connect aborted by dispose");
                         return false;
                     }
-                    finally
+                    if (!signaled)
                     {
-                        try { sock.Opened -= handler; } catch { }
-                        try { sock.Closed -= handler; } catch { }
+                        log.Write(LogVerbosity.Warning, "Websocket connection timed out after 10s");
+                        try { sock.Close(); } catch { }
+                        return false;
                     }
                     var connected = sock.State == WebSocketState.Open;
                     if (connected)
@@ -160,6 +211,18 @@ namespace CryptoExchange.Net.Implementation
                     else
                         log.Write(LogVerbosity.Debug, "Websocket connection failed, state: " + sock.State);
                     return connected;
+                }
+                catch (Exception ex)
+                {
+                    if (!disposed)
+                        log.Write(LogVerbosity.Warning, "Websocket connect failed: " + ex.Message);
+                    return false;
+                }
+                finally
+                {
+                    try { sock.Opened -= handler; } catch { }
+                    try { sock.Closed -= handler; } catch { }
+                    try { evnt.Dispose(); } catch { }
                 }
             }).ConfigureAwait(false);
         }
@@ -179,18 +242,28 @@ namespace CryptoExchange.Net.Implementation
 
         public void Dispose()
         {
+            WebSocket sock = null;
             lock (socketLock)
             {
-                if (socket != null)
-                    log.Write(LogVerbosity.Debug, "Disposing websocket");
-
-                socket?.Dispose();
+                if (disposed)
+                    return;
+                disposed = true;
+                sock = socket;
                 socket = null;
 
                 errorhandlers.Clear();
                 openhandlers.Clear();
                 closehandlers.Clear();
                 messagehandlers.Clear();
+            }
+            if (sock != null)
+            {
+                try
+                {
+                    log.Write(LogVerbosity.Debug, "Disposing websocket");
+                    sock.Dispose();
+                }
+                catch { }
             }
         }
     }

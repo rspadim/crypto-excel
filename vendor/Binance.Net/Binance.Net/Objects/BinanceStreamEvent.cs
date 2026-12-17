@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using System;
 using CryptoExchange.Net.Converters;
 
@@ -18,6 +18,6 @@ namespace Binance.Net.Objects
         /// The time the event happened
         /// </summary>
         [JsonProperty("E"), JsonConverter(typeof(TimestampConverter))]
-        public DateTime EventTime { get; set; }
+        public DateTime? EventTime { get; set; }
     }
 }

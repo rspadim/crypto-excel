@@ -19,16 +19,16 @@ namespace CryptoRtdXll
     /// Default: %LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log, daily + 10 MB
     /// rotation, 10 days / 10 archive files.
     ///
-    /// Configuration (environment variables):
-    ///   CRYPTORTD_LOG_DIR       alternate log directory
-    ///   CRYPTORTD_LOG_LEVEL     global level: Trace|Debug|Info|Warn|Error|Fatal|Off
-    ///                           (aliases: Verbose, Warning, Critical, None, All, Information, Disabled; 0-6)
-    ///   CRYPTORTD_LOG_LEVELS    per-logger overrides, e.g.
-    ///                           "Rtd=Debug;WebSocket=Trace;BinanceNet=Warn"
-    ///                           More specific patterns win over wildcards (e.g. "*=Off;Rtd=Trace"
-    ///                           leaves Rtd at Trace). Matching is case-insensitive.
-    ///   CRYPTORTD_NLOG_CONFIG   path to a standard NLog.config XML file
-    ///                           (default lookup: %LOCALAPPDATA%\CryptoRtd\NLog.config)
+    /// Runtime settings come exclusively from config.json (see README and
+    /// config.example.json):
+    ///   log.level        global level: Trace|Debug|Info|Warn|Error|Fatal|Off
+    ///                    (aliases: Verbose, Warning, Critical, None, All, Information, Disabled; 0-6)
+    ///   log.levels       per-logger overrides object, e.g. {"Rtd":"Debug","WebSocket":"Trace"}
+    ///                    More specific patterns win over wildcards; matching is case-insensitive.
+    ///   log.directory    alternate log directory
+    ///   log.nlogConfig   path to a standard NLog.config XML file (must contain a FileTarget)
+    ///   binance.apiKey   optional Binance API key
+    ///   binance.secret   optional Binance API secret
     /// All failures are swallowed so logging can never break RTD.
     /// </summary>
     public static class RtdLog
@@ -45,6 +45,7 @@ namespace CryptoRtdXll
 
         public static string LogDirectory { get { Initialize(); return _logDir; } }
         public static string LogFile { get { Initialize(); return _logFile; } }
+        public static string ConfigPath { get { return CryptoConfig.ResolveConfigPath(); } }
 
         static RtdLog()
         {
@@ -105,11 +106,32 @@ namespace CryptoRtdXll
             try { LogManager.Flush(); } catch { }
         }
 
-        /// <summary>Flush and shut down NLog (used by AutoClose).</summary>
+        /// <summary>
+        /// Flush, shut down NLog and reset internal state/config cache so a later
+        /// Initialize()/For() reloads config.json and reconfigures NLog in the
+        /// same process without losing subsequent log lines.
+        /// </summary>
         public static void Shutdown()
         {
-            try { LogManager.Flush(); } catch { }
-            try { LogManager.Shutdown(); } catch { }
+            lock (InitLock)
+            {
+                try { LogManager.Flush(); } catch { }
+                try { LogManager.Shutdown(); } catch { }
+                CryptoConfig.Reset();
+                _initialized = false;
+                _logDir = null;
+                _logFile = null;
+            }
+        }
+
+        internal static void SetConfigPathForTests(string path)
+        {
+            CryptoConfig.SetConfigPathForTests(path);
+        }
+
+        internal static void ClearConfigPathOverrideForTests()
+        {
+            CryptoConfig.ClearConfigPathOverrideForTests();
         }
 
         static void SafeWriteFallback(string message)
@@ -136,22 +158,27 @@ namespace CryptoRtdXll
             catch { }
         }
 
-        private static string ResolveLogDirectory()
+        private static string ResolveLogDirectory(CryptoConfig config, List<string> warnings)
         {
-            var candidates = new List<string>();
-            try
+            var candidates = new List<KeyValuePair<string, bool>>(); // path, configured
+            if (!string.IsNullOrWhiteSpace(config.LogDirectoryRaw))
             {
-                string envDir = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_DIR");
-                if (!string.IsNullOrWhiteSpace(envDir))
-                    candidates.Add(Environment.ExpandEnvironmentVariables(envDir.Trim()));
+                try
+                {
+                    string expanded = Environment.ExpandEnvironmentVariables(config.LogDirectoryRaw.Trim());
+                    candidates.Add(new KeyValuePair<string, bool>(Path.GetFullPath(expanded), true));
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add("Invalid log.directory '" + SanitizeOneLine(config.LogDirectoryRaw, 160) + "': " + ErrorText(ex));
+                }
             }
-            catch { }
 
             try
             {
                 string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (!string.IsNullOrWhiteSpace(local))
-                    candidates.Add(Path.Combine(local, "CryptoRtd", "logs"));
+                    candidates.Add(new KeyValuePair<string, bool>(Path.Combine(local, "CryptoRtd", "logs"), false));
             }
             catch { }
 
@@ -159,7 +186,7 @@ namespace CryptoRtdXll
             {
                 string temp = Path.GetTempPath();
                 if (!string.IsNullOrWhiteSpace(temp))
-                    candidates.Add(Path.Combine(temp, "CryptoRtd", "logs"));
+                    candidates.Add(new KeyValuePair<string, bool>(Path.Combine(temp, "CryptoRtd", "logs"), false));
             }
             catch { }
 
@@ -168,14 +195,18 @@ namespace CryptoRtdXll
                 string probe = null;
                 try
                 {
-                    string full = Path.GetFullPath(candidate);
+                    string full = candidate.Key;
                     Directory.CreateDirectory(full);
                     // Unique probe name avoids races between Excel instances; always remove it.
                     probe = Path.Combine(full, ".write-test-" + Guid.NewGuid().ToString("N"));
                     File.WriteAllText(probe, "ok");
                     return full;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    if (candidate.Value)
+                        warnings.Add("Cannot use log.directory '" + SanitizeOneLine(candidate.Key, 200) + "': " + ErrorText(ex) + "; trying fallback");
+                }
                 finally
                 {
                     if (probe != null)
@@ -226,27 +257,32 @@ namespace CryptoRtdXll
             }
         }
 
-        private static string ResolveExternalConfigPath()
+        private static string ResolveExternalConfigPath(CryptoConfig config, List<string> warnings)
         {
+            if (string.IsNullOrWhiteSpace(config.NlogConfigRaw))
+                return null;
+            string raw = config.NlogConfigRaw.Trim();
+            if (raw.IndexOf(' ') >= 0)
+            {
+                warnings.Add("Invalid log.nlogConfig '" + SanitizeOneLine(raw, 160) + "': null character in path; using built-in logging");
+                return null;
+            }
+            string full;
             try
             {
-                string envPath = Environment.GetEnvironmentVariable("CRYPTORTD_NLOG_CONFIG");
-                if (!string.IsNullOrWhiteSpace(envPath))
-                    return Path.GetFullPath(Environment.ExpandEnvironmentVariables(envPath.Trim()));
+                full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(raw));
             }
-            catch { }
-
-            try
+            catch (Exception ex)
             {
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (!string.IsNullOrWhiteSpace(local))
-                {
-                    string defaultPath = Path.Combine(local, "CryptoRtd", "NLog.config");
-                    if (File.Exists(defaultPath)) return defaultPath;
-                }
+                warnings.Add("Invalid log.nlogConfig '" + SanitizeOneLine(raw, 160) + "': " + ErrorText(ex) + "; using built-in logging");
+                return null;
             }
-            catch { }
-            return null;
+            if (!File.Exists(full))
+            {
+                warnings.Add("log.nlogConfig not found: " + SanitizeOneLine(full, 240) + "; using built-in logging");
+                return null;
+            }
+            return full;
         }
 
         private static int PatternSpecificity(string pattern)
@@ -327,127 +363,122 @@ namespace CryptoRtdXll
 
         private static void Configure()
         {
-            string dir = ResolveLogDirectory();
+            var cfg = CryptoConfig.Current;
+            var warnings = new List<string>();
+            foreach (var w in cfg.Warnings)
+            {
+                if (!string.IsNullOrWhiteSpace(w) && !warnings.Contains(w))
+                    warnings.Add(w);
+            }
+
+            string dir = ResolveLogDirectory(cfg, warnings);
             if (string.IsNullOrEmpty(dir))
+            {
+                // Still surface configuration warnings via temp fallback.
+                foreach (var warning in warnings)
+                    SafeWriteFallback(warning);
                 return;
+            }
 
             _logDir = dir;
             _logFile = Path.Combine(dir, "cryptortd.log");
-
-            var startup = LogManager.GetLogger("CryptoRtd.Startup");
-            var warnings = new List<string>();
 
             LogManager.ThrowConfigExceptions = false;
             LogManager.ThrowExceptions = false;
             LogManager.AutoShutdown = false;
 
-            // 1) A standard NLog.config XML file takes precedence when present.
-            string externalConfig = ResolveExternalConfigPath();
+            // 1) A standard NLog.config XML file takes precedence when configured.
+            string externalConfig = ResolveExternalConfigPath(cfg, warnings);
             if (!string.IsNullOrEmpty(externalConfig))
             {
-                if (File.Exists(externalConfig))
+                try
                 {
-                    try
+                    var xmlConfig = new XmlLoggingConfiguration(externalConfig);
+                    xmlConfig.Variables["logDir"] = dir;
+                    var ruleTargets = new List<Target>();
+                    foreach (var rule in xmlConfig.LoggingRules)
                     {
-                        var xmlConfig = new XmlLoggingConfiguration(externalConfig);
-                        xmlConfig.Variables["logDir"] = dir;
-                        var ruleTargets = new List<Target>();
-                        foreach (var rule in xmlConfig.LoggingRules)
+                        foreach (var target in rule.Targets)
                         {
-                            foreach (var target in rule.Targets)
+                            if (target != null && !ruleTargets.Contains(target))
+                                ruleTargets.Add(target);
+                        }
+                    }
+                    if (xmlConfig.LoggingRules.Count == 0 || ruleTargets.Count == 0)
+                        throw new InvalidOperationException("external NLog config has no logging rules/targets");
+
+                    LogManager.Configuration = xmlConfig;
+                    LogManager.ReconfigExistingLoggers();
+
+                    string discoveredLogFile = null;
+                    foreach (var target in ruleTargets)
+                    {
+                        var extFileTarget = target as FileTarget;
+                        if (extFileTarget == null) continue;
+                        try
+                        {
+                            string rendered = extFileTarget.FileName != null
+                                ? extFileTarget.FileName.Render(LogEventInfo.CreateNullEvent())
+                                : null;
+                            if (!string.IsNullOrWhiteSpace(rendered))
                             {
-                                if (target != null && !ruleTargets.Contains(target))
-                                    ruleTargets.Add(target);
+                                discoveredLogFile = rendered;
+                                break;
                             }
                         }
-                        if (xmlConfig.LoggingRules.Count == 0 || ruleTargets.Count == 0)
-                            throw new InvalidOperationException("external NLog config has no logging rules/targets");
-
-                        LogManager.Configuration = xmlConfig;
-                        LogManager.ReconfigExistingLoggers();
-
-                        string discoveredLogFile = null;
-                        foreach (var target in ruleTargets)
-                        {
-                            var extFileTarget = target as FileTarget;
-                            if (extFileTarget == null) continue;
-                            try
-                            {
-                                string rendered = extFileTarget.FileName != null
-                                    ? extFileTarget.FileName.Render(LogEventInfo.CreateNullEvent())
-                                    : null;
-                                if (!string.IsNullOrWhiteSpace(rendered))
-                                {
-                                    discoveredLogFile = rendered;
-                                    break;
-                                }
-                            }
-                            catch { }
-                        }
-                        if (!string.IsNullOrWhiteSpace(discoveredLogFile))
-                            _logFile = discoveredLogFile;
-
-                        startup.Info("Log initialized from NLog.config file={0} logDir={1} logFile={2} targets={3}",
-                            externalConfig, dir, _logFile, ruleTargets.Count);
-                        return;
+                        catch { }
                     }
-                    catch (Exception ex)
+                    if (string.IsNullOrWhiteSpace(discoveredLogFile))
+                        throw new InvalidOperationException("external NLog config has no FileTarget");
+                    _logFile = discoveredLogFile;
+
+                    LogManager.GetLogger("CryptoRtd.Startup").Info(
+                        "Log initialized from NLog.config file={0} logDir={1} logFile={2} targets={3} configFile={4} configFound={5}",
+                        SanitizeOneLine(externalConfig, 240), dir, _logFile, ruleTargets.Count,
+                        SanitizeOneLine(cfg.ConfigPath, 240), cfg.ConfigFileFound);
+                    foreach (var warning in warnings)
                     {
-                        LogManager.Configuration = new LoggingConfiguration();
-                        warnings.Add("Failed to load NLog config '" + externalConfig + "': " + ErrorText(ex));
+                        try { LogManager.GetLogger(ConfigLoggerName).Warn(warning); } catch { }
+                        try { SafeWriteFallback(warning); } catch { }
                     }
+                    return;
                 }
-                else
+                catch (Exception ex)
                 {
-                    warnings.Add("CRYPTORTD_NLOG_CONFIG not found: " + externalConfig);
+                    LogManager.Configuration = new LoggingConfiguration();
+                    warnings.Add("Failed to load NLog config '" + SanitizeOneLine(externalConfig, 240) + "': " + ErrorText(ex) + "; using built-in logging");
                 }
             }
 
             // 2) Built-in programmatic configuration.
             LogLevel globalLevel = LogLevel.Info;
-            string levelEnv = null;
-            try { levelEnv = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_LEVEL"); } catch { }
-            if (!string.IsNullOrWhiteSpace(levelEnv))
+            string levelRaw = cfg.LogLevelRaw;
+            if (!string.IsNullOrWhiteSpace(levelRaw))
             {
                 LogLevel parsed;
-                if (ParseLogLevel(levelEnv, out parsed))
+                if (ParseLogLevel(levelRaw, out parsed))
                     globalLevel = parsed;
                 else
-                    warnings.Add("Invalid CRYPTORTD_LOG_LEVEL='" + SanitizeOneLine(levelEnv.Trim(), 80) + "'; using Info");
+                    warnings.Add("Invalid log.level='" + SanitizeOneLine(levelRaw.Trim(), 80) + "'; using Info");
+            }
+            else
+            {
+                warnings.Add("Invalid empty log.level; using Info");
             }
 
             var overrides = new List<LevelOverride>();
-            string overridesEnv = null;
-            try { overridesEnv = Environment.GetEnvironmentVariable("CRYPTORTD_LOG_LEVELS"); } catch { }
-            if (!string.IsNullOrWhiteSpace(overridesEnv))
+            int index = 0;
+            foreach (var rawPair in cfg.LogLevelsRaw)
             {
-                int index = 0;
-                foreach (var rawEntry in overridesEnv.Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries))
+                index++;
+                LogLevel parsed;
+                if (!ParseLogLevel(rawPair.Value, out parsed))
                 {
-                    index++;
-                    string entry = rawEntry.Trim();
-                    if (entry.Length == 0) continue;
-                    int eq = entry.IndexOf('=');
-                    if (eq <= 0 || eq == entry.Length - 1)
-                    {
-                        warnings.Add("Invalid CRYPTORTD_LOG_LEVELS entry '" + SanitizeOneLine(entry, 100) + "' (expected name=level)");
-                        continue;
-                    }
-                    string loggerName = entry.Substring(0, eq).Trim();
-                    string levelText = entry.Substring(eq + 1).Trim();
-                    LogLevel parsed;
-                    if (!ParseLogLevel(levelText, out parsed))
-                    {
-                        warnings.Add("Invalid level '" + SanitizeOneLine(levelText, 60) + "' for logger '" + SanitizeOneLine(loggerName, 80) + "'");
-                        continue;
-                    }
-                    string pattern = loggerName;
-                    if (pattern != "*" && !pattern.StartsWith("CryptoRtd", StringComparison.OrdinalIgnoreCase))
-                        pattern = "CryptoRtd." + pattern;
-                    // Case-insensitive dedupe: last entry for the same pattern wins.
-                    overrides.RemoveAll(o => string.Equals(o.Pattern, pattern, StringComparison.OrdinalIgnoreCase));
-                    overrides.Add(new LevelOverride { Pattern = pattern, Level = parsed, Index = index });
+                    warnings.Add("Invalid level '" + SanitizeOneLine(rawPair.Value, 60) + "' for logger '" + SanitizeOneLine(rawPair.Key, 80) + "'");
+                    continue;
                 }
+                string pattern = rawPair.Key;
+                overrides.Add(new LevelOverride { Pattern = pattern, Level = parsed, Index = index });
             }
 
             // Specific patterns win over wildcards; equal specificity keeps the last entry first.
@@ -519,9 +550,10 @@ namespace CryptoRtdXll
                     if (overrideText.Length > 0) overrideText.Append(", ");
                     overrideText.Append(pair.Pattern).Append('=').Append(pair.Level);
                 }
-                startup.Info(
-                    "Log initialized. file={0} level={1} overrides=[{2}] rotation=10MB/day keep={3}days/{4}files config=built-in",
-                    _logFile, globalLevel, overrideText, DefaultMaxArchiveDays, DefaultMaxArchiveFiles);
+                LogManager.GetLogger("CryptoRtd.Startup").Info(
+                    "Log initialized. file={0} level={1} overrides=[{2}] rotation=10MB/day keep={3}days/{4}files config=built-in configFile={5} configFound={6}",
+                    _logFile, globalLevel, overrideText, DefaultMaxArchiveDays, DefaultMaxArchiveFiles,
+                    SanitizeOneLine(cfg.ConfigPath, 240), cfg.ConfigFileFound);
             }
         }
 

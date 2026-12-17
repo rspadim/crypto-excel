@@ -1,7 +1,6 @@
 ﻿using Binance.Net;
 using Binance.Net.Objects;
 using CryptoExchange.Net;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,6 +22,9 @@ namespace CryptoRtd
         public const string BINANCE_DEPTH = "BINANCE_DEPTH";
         public const string BINANCE_TRADE = "BINANCE_TRADE";
         public const string BINANCE_HISTORY = "BINANCE_HISTORY";
+
+        internal static int DriftRefreshMs = 30000;
+        internal static int DriftRetryMs = 5000;
 
         static readonly string[] KlineIntervals =
         {
@@ -67,7 +69,7 @@ namespace CryptoRtd
         static readonly HashSet<string> HistoryFields = new HashSet<string>(StringComparer.Ordinal)
         {
             RtdFields.SYMBOL, RtdFields.TRADE_ID, RtdFields.PRICE, RtdFields.QUANTITY,
-            RtdFields.TRADE_TIME, RtdFields.IS_BEST_MATCH, RtdFields.BUYER_IS_MAKER, RtdFields.TRADES
+            RtdFields.TRADE_TIME, RtdFields.IS_BEST_MATCH, RtdFields.BUYER_IS_MAKER
         };
 
         public static bool IsValidField(string origin, string field)
@@ -104,10 +106,14 @@ namespace CryptoRtd
             public string Instrument;
             public int Num;
             public readonly HashSet<string> Paths = new HashSet<string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, string> PathFields = new Dictionary<string, string>(StringComparer.Ordinal);
             public bool Active;
             public bool Pending;
             public BinanceStreamSubscription Subscription;
             public object Cache;
+            public CancellationTokenSource LoopCts;
+            public string LastError;
+            public DateTime LastUpdatedUtc;
         }
 
         private readonly SubscriptionManager _subMgr;
@@ -116,6 +122,7 @@ namespace CryptoRtd
         private readonly Dictionary<string, StreamState> _states = new Dictionary<string, StreamState>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _pathRefs = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _pathToStream = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly HashSet<Task> _tasks = new HashSet<Task>();
         private volatile bool _stopped;
         private BinanceSocketClient socketClient;
 
@@ -123,11 +130,12 @@ namespace CryptoRtd
         {
             _subMgr = subMgr;
 
-            string BINANCE_API_KEY = Environment.GetEnvironmentVariable("BINANCE_API_KEY");
-            string BINANCE_SECRET = Environment.GetEnvironmentVariable("BINANCE_SECRET");
+            var cfg = CryptoConfig.Current;
+            string apiKey = cfg != null ? cfg.BinanceApiKey : string.Empty;
+            string secret = cfg != null ? cfg.BinanceSecret : string.Empty;
             CryptoExchange.Net.Authentication.ApiCredentials credentials = null;
-            if (!string.IsNullOrEmpty(BINANCE_API_KEY) && !string.IsNullOrEmpty(BINANCE_SECRET))
-                credentials = new CryptoExchange.Net.Authentication.ApiCredentials(BINANCE_API_KEY, BINANCE_SECRET);
+            if (!string.IsNullOrEmpty(apiKey) && !string.IsNullOrEmpty(secret))
+                credentials = new CryptoExchange.Net.Authentication.ApiCredentials(apiKey, secret);
 
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var logWriter = new RtdLogTextWriter("BinanceNet");
@@ -155,6 +163,8 @@ namespace CryptoRtd
             _stopped = true;
             Log.Info("Closing all Binance streams");
             try { _cts.Cancel(); } catch { }
+            List<Task> tasks;
+            List<CancellationTokenSource> loops = new List<CancellationTokenSource>();
             lock (_sync)
             {
                 foreach (var state in _states.Values)
@@ -162,13 +172,43 @@ namespace CryptoRtd
                     state.Active = false;
                     state.Pending = false;
                     state.Subscription = null;
+                    if (state.LoopCts != null)
+                    {
+                        loops.Add(state.LoopCts);
+                        state.LoopCts = null;
+                    }
                 }
                 _states.Clear();
                 _pathRefs.Clear();
                 _pathToStream.Clear();
+                tasks = _tasks.ToList();
+            }
+            foreach (var loop in loops)
+            {
+                try { loop.Cancel(); } catch { }
             }
             try { socketClient.Dispose(); }
             catch (Exception ex) { Log.Warn(ex, "Binance socket client dispose failed"); }
+            if (tasks.Count > 0)
+            {
+                try { Task.WaitAll(tasks.ToArray(), 1500); }
+                catch (Exception ex) { Log.Debug(ex, "Binance tasks wait ended"); }
+            }
+        }
+
+        private void TrackTask(Task task)
+        {
+            if (task == null) return;
+            lock (_sync)
+            {
+                if (!_stopped)
+                    _tasks.Add(task);
+            }
+            task.ContinueWith(t =>
+            {
+                var ignored = t.Exception;
+                lock (_sync) { _tasks.Remove(t); }
+            }, TaskScheduler.Default);
         }
 
         private string PathOf(string origin, string instrument, string field, int num)
@@ -254,6 +294,7 @@ namespace CryptoRtd
                     _states[key] = state;
                 }
                 state.Paths.Add(path);
+                state.PathFields[path] = field;
                 _pathToStream[path] = key;
                 return state;
             }
@@ -272,6 +313,66 @@ namespace CryptoRtd
         {
             StreamState current;
             return _states.TryGetValue(state.Key, out current) && ReferenceEquals(current, state);
+        }
+
+        private List<string> SnapshotPaths(StreamState state)
+        {
+            lock (_sync)
+            {
+                return state.Paths.ToList();
+            }
+        }
+
+        private void FailState(StreamState state, string cellError, string reason)
+        {
+            List<string> paths = null;
+            BinanceStreamSubscription sub = null;
+            CancellationTokenSource loopCts = null;
+            bool current;
+            lock (_sync)
+            {
+                state.Pending = false;
+                state.Active = false;
+                current = IsStateCurrentLocked(state);
+                if (current)
+                {
+                    _states.Remove(state.Key);
+                    paths = state.Paths.ToList();
+                    foreach (var p in paths)
+                    {
+                        _pathRefs.Remove(p);
+                        string mapped;
+                        if (_pathToStream.TryGetValue(p, out mapped) && mapped == state.Key)
+                            _pathToStream.Remove(p);
+                    }
+                    state.Paths.Clear();
+                    state.PathFields.Clear();
+                    sub = state.Subscription;
+                    state.Subscription = null;
+                    loopCts = state.LoopCts;
+                    state.LoopCts = null;
+                }
+            }
+            if (loopCts != null)
+            {
+                try { loopCts.Cancel(); } catch { }
+            }
+            if (sub != null && !_stopped)
+            {
+                try { socketClient.UnsubscribeFromStream(sub); } catch { }
+            }
+            if (!_stopped)
+            {
+                if (paths != null && !string.IsNullOrEmpty(cellError))
+                {
+                    foreach (var path in paths)
+                    {
+                        lock (_subMgr) { _subMgr.Set(path, cellError); }
+                    }
+                }
+                Log.Warn("Binance {0} subscribe failed instrument={1}: {2}",
+                    state.Kind, state.Instrument, RtdLog.SanitizeOneLine(reason ?? "unknown error", 240));
+            }
         }
 
         public object Subscribe(string origin, string instrument, string field, int num)
@@ -311,6 +412,7 @@ namespace CryptoRtd
             try { path = PathOf(origin, instrument, field, num); }
             catch { return; }
             BinanceStreamSubscription toClose = null;
+            CancellationTokenSource loopCts = null;
             lock (_sync)
             {
                 int refs;
@@ -329,6 +431,7 @@ namespace CryptoRtd
                     if (_states.TryGetValue(key, out state))
                     {
                         state.Paths.Remove(path);
+                        state.PathFields.Remove(path);
                         if (state.Paths.Count == 0)
                         {
                             _states.Remove(key);
@@ -336,9 +439,15 @@ namespace CryptoRtd
                             state.Pending = false;
                             toClose = state.Subscription;
                             state.Subscription = null;
+                            loopCts = state.LoopCts;
+                            state.LoopCts = null;
                         }
                     }
                 }
+            }
+            if (loopCts != null)
+            {
+                try { loopCts.Cancel(); } catch { }
             }
             if (toClose != null)
             {
@@ -356,14 +465,14 @@ namespace CryptoRtd
             lock (_sync)
             {
                 cached = state.Cache as BinanceStreamTick;
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
                 }
             }
-            if (cached != null) return DecodeTick(state.Instrument, cached, field);
-            if (state.Cache is string) return state.Cache;
+            if (cached != null) return DecodeTick(cached, field);
             if (launch)
             {
                 Log.Info("Subscribing Binance ticker instrument={0}", instrument);
@@ -389,69 +498,82 @@ namespace CryptoRtd
             return SubscriptionManager.UninitializedValue;
         }
 
-        private void CacheTick(string instrument, BinanceStreamTick data)
+        static bool IsValidSpotTime(DateTime? dt)
         {
-            CacheResult(BINANCE, instrument, RtdFields.SYMBOL, data.Symbol);
-            CacheResult(BINANCE, instrument, RtdFields.FIRST_ID, data.FirstTradeId);
-            CacheResult(BINANCE, instrument, RtdFields.LAST_ID, data.LastTradeId);
-            CacheResult(BINANCE, instrument, RtdFields.QUOTE_VOL, data.TotalTradedQuoteAssetVolume);
-            CacheResult(BINANCE, instrument, RtdFields.VOL, data.TotalTradedBaseAssetVolume);
-
-            CacheResult(BINANCE, instrument, RtdFields.ASK, data.BestAskPrice);
-            CacheResult(BINANCE, instrument, RtdFields.ASK_SIZE, data.BestAskQuantity);
-            CacheResult(BINANCE, instrument, RtdFields.BID, data.BestBidPrice);
-            CacheResult(BINANCE, instrument, RtdFields.BID_SIZE, data.BestBidQuantity);
-
-            CacheResult(BINANCE, instrument, RtdFields.LOW, data.LowPrice);
-            CacheResult(BINANCE, instrument, RtdFields.HIGH, data.HighPrice);
-            CacheResult(BINANCE, instrument, RtdFields.LAST, data.CurrentDayClosePrice);
-            CacheResult(BINANCE, instrument, RtdFields.PRICE, data.CurrentDayClosePrice);
-            CacheResult(BINANCE, instrument, RtdFields.LAST_SIZE, data.CloseTradesQuantity);
-            CacheResult(BINANCE, instrument, RtdFields.OPEN, data.OpenPrice);
-            CacheResult(BINANCE, instrument, RtdFields.OPEN_TIME, data.StatisticsOpenTime.ToLocalTime());
-            // CLOSE follows BINANCE_24H: previous day close (x), not last price.
-            CacheResult(BINANCE, instrument, RtdFields.CLOSE, data.PrevDayClosePrice);
-            CacheResult(BINANCE, instrument, RtdFields.CLOSE_TIME, data.StatisticsCloseTime.ToLocalTime());
-
-            CacheResult(BINANCE, instrument, RtdFields.VWAP, data.WeightedAverage);
-            CacheResult(BINANCE, instrument, RtdFields.PRICE_PCT, data.PriceChangePercentage / 100);
-            CacheResult(BINANCE, instrument, RtdFields.PRICE_CHG, data.PriceChange);
-            CacheResult(BINANCE, instrument, RtdFields.TRADES, data.TotalTrades);
-
-            CacheResult(BINANCE, instrument, RtdFields.SPREAD, data.BestAskPrice - data.BestBidPrice);
+            return dt.HasValue && dt.Value.Year > 2000 && dt.Value.Year < 9999;
         }
 
-        private object DecodeTick(string instrument, BinanceStreamTick data, string field)
+        private void CacheTick(string instrument, BinanceStreamTick data)
+        {
+            if (!string.IsNullOrEmpty(data.Symbol))
+                CacheResult(BINANCE, instrument, RtdFields.SYMBOL, data.Symbol);
+            if (data.FirstTradeId.HasValue) CacheResult(BINANCE, instrument, RtdFields.FIRST_ID, data.FirstTradeId.Value);
+            if (data.LastTradeId.HasValue) CacheResult(BINANCE, instrument, RtdFields.LAST_ID, data.LastTradeId.Value);
+            if (data.TotalTradedQuoteAssetVolume.HasValue) CacheResult(BINANCE, instrument, RtdFields.QUOTE_VOL, data.TotalTradedQuoteAssetVolume.Value);
+            if (data.TotalTradedBaseAssetVolume.HasValue) CacheResult(BINANCE, instrument, RtdFields.VOL, data.TotalTradedBaseAssetVolume.Value);
+
+            if (data.BestAskPrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.ASK, data.BestAskPrice.Value);
+            if (data.BestAskQuantity.HasValue) CacheResult(BINANCE, instrument, RtdFields.ASK_SIZE, data.BestAskQuantity.Value);
+            if (data.BestBidPrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.BID, data.BestBidPrice.Value);
+            if (data.BestBidQuantity.HasValue) CacheResult(BINANCE, instrument, RtdFields.BID_SIZE, data.BestBidQuantity.Value);
+
+            if (data.LowPrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.LOW, data.LowPrice.Value);
+            if (data.HighPrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.HIGH, data.HighPrice.Value);
+            if (data.CurrentDayClosePrice.HasValue)
+            {
+                CacheResult(BINANCE, instrument, RtdFields.LAST, data.CurrentDayClosePrice.Value);
+                CacheResult(BINANCE, instrument, RtdFields.PRICE, data.CurrentDayClosePrice.Value);
+            }
+            if (data.CloseTradesQuantity.HasValue) CacheResult(BINANCE, instrument, RtdFields.LAST_SIZE, data.CloseTradesQuantity.Value);
+            if (data.OpenPrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.OPEN, data.OpenPrice.Value);
+            if (IsValidSpotTime(data.StatisticsOpenTime)) CacheResult(BINANCE, instrument, RtdFields.OPEN_TIME, data.StatisticsOpenTime.Value.ToLocalTime());
+            // CLOSE follows BINANCE_24H: previous day close (x), not last price.
+            if (data.PrevDayClosePrice.HasValue) CacheResult(BINANCE, instrument, RtdFields.CLOSE, data.PrevDayClosePrice.Value);
+            if (IsValidSpotTime(data.StatisticsCloseTime)) CacheResult(BINANCE, instrument, RtdFields.CLOSE_TIME, data.StatisticsCloseTime.Value.ToLocalTime());
+
+            if (data.WeightedAverage.HasValue) CacheResult(BINANCE, instrument, RtdFields.VWAP, data.WeightedAverage.Value);
+            if (data.PriceChangePercentage.HasValue) CacheResult(BINANCE, instrument, RtdFields.PRICE_PCT, data.PriceChangePercentage.Value / 100m);
+            if (data.PriceChange.HasValue) CacheResult(BINANCE, instrument, RtdFields.PRICE_CHG, data.PriceChange.Value);
+            if (data.TotalTrades.HasValue) CacheResult(BINANCE, instrument, RtdFields.TRADES, data.TotalTrades.Value);
+
+            if (data.BestAskPrice.HasValue && data.BestBidPrice.HasValue)
+                CacheResult(BINANCE, instrument, RtdFields.SPREAD, data.BestAskPrice.Value - data.BestBidPrice.Value);
+        }
+
+        private object DecodeTick(BinanceStreamTick data, string field)
         {
             switch (field)
             {
-                case RtdFields.SYMBOL: return data.Symbol;
-                case RtdFields.FIRST_ID: return data.FirstTradeId;
-                case RtdFields.LAST_ID: return data.LastTradeId;
-                case RtdFields.QUOTE_VOL: return data.TotalTradedQuoteAssetVolume;
-                case RtdFields.VOL: return data.TotalTradedBaseAssetVolume;
+                case RtdFields.SYMBOL: return string.IsNullOrEmpty(data.Symbol) ? SubscriptionManager.UninitializedValue : (object)data.Symbol;
+                case RtdFields.FIRST_ID: return data.FirstTradeId.HasValue ? (object)data.FirstTradeId.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LAST_ID: return data.LastTradeId.HasValue ? (object)data.LastTradeId.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.QUOTE_VOL: return data.TotalTradedQuoteAssetVolume.HasValue ? (object)data.TotalTradedQuoteAssetVolume.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.VOL: return data.TotalTradedBaseAssetVolume.HasValue ? (object)data.TotalTradedBaseAssetVolume.Value : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.ASK: return data.BestAskPrice;
-                case RtdFields.ASK_SIZE: return data.BestAskQuantity;
-                case RtdFields.BID: return data.BestBidPrice;
-                case RtdFields.BID_SIZE: return data.BestBidQuantity;
+                case RtdFields.ASK: return data.BestAskPrice.HasValue ? (object)data.BestAskPrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.ASK_SIZE: return data.BestAskQuantity.HasValue ? (object)data.BestAskQuantity.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.BID: return data.BestBidPrice.HasValue ? (object)data.BestBidPrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.BID_SIZE: return data.BestBidQuantity.HasValue ? (object)data.BestBidQuantity.Value : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.LOW: return data.LowPrice;
-                case RtdFields.HIGH: return data.HighPrice;
-                case RtdFields.LAST: return data.CurrentDayClosePrice;
-                case RtdFields.PRICE: return data.CurrentDayClosePrice;
-                case RtdFields.LAST_SIZE: return data.CloseTradesQuantity;
-                case RtdFields.OPEN: return data.OpenPrice;
-                case RtdFields.OPEN_TIME: return data.StatisticsOpenTime.ToLocalTime();
-                case RtdFields.CLOSE: return data.PrevDayClosePrice;
-                case RtdFields.CLOSE_TIME: return data.StatisticsCloseTime.ToLocalTime();
+                case RtdFields.LOW: return data.LowPrice.HasValue ? (object)data.LowPrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.HIGH: return data.HighPrice.HasValue ? (object)data.HighPrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LAST: return data.CurrentDayClosePrice.HasValue ? (object)data.CurrentDayClosePrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.PRICE: return data.CurrentDayClosePrice.HasValue ? (object)data.CurrentDayClosePrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LAST_SIZE: return data.CloseTradesQuantity.HasValue ? (object)data.CloseTradesQuantity.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.OPEN: return data.OpenPrice.HasValue ? (object)data.OpenPrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.OPEN_TIME: return IsValidSpotTime(data.StatisticsOpenTime) ? (object)data.StatisticsOpenTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
+                case RtdFields.CLOSE: return data.PrevDayClosePrice.HasValue ? (object)data.PrevDayClosePrice.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.CLOSE_TIME: return IsValidSpotTime(data.StatisticsCloseTime) ? (object)data.StatisticsCloseTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.VWAP: return data.WeightedAverage;
-                case RtdFields.PRICE_PCT: return data.PriceChangePercentage / 100;
-                case RtdFields.PRICE_CHG: return data.PriceChange;
-                case RtdFields.TRADES: return data.TotalTrades;
+                case RtdFields.VWAP: return data.WeightedAverage.HasValue ? (object)data.WeightedAverage.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.PRICE_PCT: return data.PriceChangePercentage.HasValue ? (object)(data.PriceChangePercentage.Value / 100m) : SubscriptionManager.UninitializedValue;
+                case RtdFields.PRICE_CHG: return data.PriceChange.HasValue ? (object)data.PriceChange.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.TRADES: return data.TotalTrades.HasValue ? (object)data.TotalTrades.Value : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.SPREAD: return data.BestAskPrice - data.BestBidPrice;
+                case RtdFields.SPREAD:
+                    if (data.BestAskPrice.HasValue && data.BestBidPrice.HasValue)
+                        return data.BestAskPrice.Value - data.BestBidPrice.Value;
+                    return SubscriptionManager.UninitializedValue;
                 default: return SubscriptionManager.UnsupportedField;
             }
         }
@@ -516,20 +638,22 @@ namespace CryptoRtd
 
         private object SubscribeDepth(string origin, string instrument, string field, int depth)
         {
+            if (!IsValidDepthField(field)) return "ERROR: Unsupported field";
+            if (depth < 0 || depth > 9) return "ERROR: Invalid depth (expected 0..9)";
             var state = RegisterPath(origin, instrument, field, depth);
             BinanceStreamOrderBook cached;
             bool launch = false;
             lock (_sync)
             {
                 cached = state.Cache as BinanceStreamOrderBook;
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
                 }
             }
             if (cached != null) return DecodeOrderBook(cached, field, depth);
-            if (state.Cache is string) return state.Cache;
             if (launch)
             {
                 Log.Info("Subscribing Binance depth instrument={0}", instrument);
@@ -558,30 +682,31 @@ namespace CryptoRtd
         // ---- Trade ----------------------------------------------------------
         private void CacheTrade(string instrument, BinanceStreamAggregatedTrade stream)
         {
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.SYMBOL, stream.Symbol);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_ID, stream.AggregatedTradeId);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.PRICE, stream.Price);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.QUANTITY, stream.Quantity);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.FIRST_ID, stream.FirstTradeId);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.LAST_ID, stream.LastTradeId);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_TIME, stream.TradeTime.ToLocalTime());
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.BUYER_IS_MAKER, stream.BuyerIsMaker);
-            CacheResult(BINANCE_TRADE, instrument, RtdFields.IGNORE, stream.Ignore);
+            if (!string.IsNullOrEmpty(stream.Symbol))
+                CacheResult(BINANCE_TRADE, instrument, RtdFields.SYMBOL, stream.Symbol);
+            if (stream.AggregatedTradeId.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_ID, stream.AggregatedTradeId.Value);
+            if (stream.Price.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.PRICE, stream.Price.Value);
+            if (stream.Quantity.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.QUANTITY, stream.Quantity.Value);
+            if (stream.FirstTradeId.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.FIRST_ID, stream.FirstTradeId.Value);
+            if (stream.LastTradeId.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.LAST_ID, stream.LastTradeId.Value);
+            if (IsValidSpotTime(stream.TradeTime)) CacheResult(BINANCE_TRADE, instrument, RtdFields.TRADE_TIME, stream.TradeTime.Value.ToLocalTime());
+            if (stream.BuyerIsMaker.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.BUYER_IS_MAKER, stream.BuyerIsMaker.Value);
+            if (stream.Ignore.HasValue) CacheResult(BINANCE_TRADE, instrument, RtdFields.IGNORE, stream.Ignore.Value);
         }
 
         private object DecodeTrade(BinanceStreamAggregatedTrade stream, string field)
         {
             switch (field)
             {
-                case RtdFields.SYMBOL: return stream.Symbol;
-                case RtdFields.TRADE_ID: return stream.AggregatedTradeId;
-                case RtdFields.PRICE: return stream.Price;
-                case RtdFields.QUANTITY: return stream.Quantity;
-                case RtdFields.FIRST_ID: return stream.FirstTradeId;
-                case RtdFields.LAST_ID: return stream.LastTradeId;
-                case RtdFields.TRADE_TIME: return stream.TradeTime.ToLocalTime();
-                case RtdFields.BUYER_IS_MAKER: return stream.BuyerIsMaker;
-                case RtdFields.IGNORE: return stream.Ignore;
+                case RtdFields.SYMBOL: return string.IsNullOrEmpty(stream.Symbol) ? SubscriptionManager.UninitializedValue : (object)stream.Symbol;
+                case RtdFields.TRADE_ID: return stream.AggregatedTradeId.HasValue ? (object)stream.AggregatedTradeId.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.PRICE: return stream.Price.HasValue ? (object)stream.Price.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.QUANTITY: return stream.Quantity.HasValue ? (object)stream.Quantity.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.FIRST_ID: return stream.FirstTradeId.HasValue ? (object)stream.FirstTradeId.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LAST_ID: return stream.LastTradeId.HasValue ? (object)stream.LastTradeId.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.TRADE_TIME: return IsValidSpotTime(stream.TradeTime) ? (object)stream.TradeTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
+                case RtdFields.BUYER_IS_MAKER: return stream.BuyerIsMaker.HasValue ? (object)stream.BuyerIsMaker.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.IGNORE: return stream.Ignore.HasValue ? (object)stream.Ignore.Value : SubscriptionManager.UninitializedValue;
             }
             return SubscriptionManager.UnsupportedField;
         }
@@ -594,14 +719,14 @@ namespace CryptoRtd
             lock (_sync)
             {
                 cached = state.Cache as BinanceStreamAggregatedTrade;
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
                 }
             }
             if (cached != null) return DecodeTrade(cached, field);
-            if (state.Cache is string) return state.Cache;
             if (launch)
             {
                 Log.Info("Subscribing Binance trade instrument={0}", instrument);
@@ -628,68 +753,73 @@ namespace CryptoRtd
         }
 
         // ---- Candle ---------------------------------------------------------
-        private static string IntervalToCanonical(KlineInterval interval)
+        private static string IntervalToCanonical(KlineInterval? interval)
         {
-            int index = (int)interval;
+            if (!interval.HasValue) return null;
+            int index = (int)interval.Value;
             if (index >= 0 && index < KlineIntervals.Length)
                 return KlineIntervals[index];
-            return interval.ToString();
+            return interval.Value.ToString();
         }
 
         private void CacheCandle(string instrument, int interval, BinanceStreamKlineData stream)
         {
             var data = stream.Data;
             if (data == null) return;
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.SYMBOL, interval, stream.Symbol);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT, interval, stream.Event);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT_TIME, interval, stream.EventTime.ToLocalTime());
+            if (!string.IsNullOrEmpty(stream.Symbol)) CacheResult(BINANCE_CANDLE, instrument, RtdFields.SYMBOL, interval, stream.Symbol);
+            if (!string.IsNullOrEmpty(stream.Event)) CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT, interval, stream.Event);
+            if (IsValidSpotTime(stream.EventTime)) CacheResult(BINANCE_CANDLE, instrument, RtdFields.EVENT_TIME, interval, stream.EventTime.Value.ToLocalTime());
 
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.FIRST_ID, interval, data.FirstTrade);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.LAST_ID, interval, data.LastTrade);
+            if (data.FirstTrade.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.FIRST_ID, interval, data.FirstTrade.Value);
+            if (data.LastTrade.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.LAST_ID, interval, data.LastTrade.Value);
 
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.HIGH, interval, data.High);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.LOW, interval, data.Low);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.OPEN_TIME, interval, data.OpenTime.ToLocalTime());
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.OPEN, interval, data.Open);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.CLOSE_TIME, interval, data.CloseTime.ToLocalTime());
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.CLOSE, interval, data.Close);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.FINAL, interval, data.Final);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.INTERVAL, interval, IntervalToCanonical(data.Interval));
+            if (data.High.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.HIGH, interval, data.High.Value);
+            if (data.Low.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.LOW, interval, data.Low.Value);
+            if (IsValidSpotTime(data.OpenTime)) CacheResult(BINANCE_CANDLE, instrument, RtdFields.OPEN_TIME, interval, data.OpenTime.Value.ToLocalTime());
+            if (data.Open.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.OPEN, interval, data.Open.Value);
+            if (IsValidSpotTime(data.CloseTime)) CacheResult(BINANCE_CANDLE, instrument, RtdFields.CLOSE_TIME, interval, data.CloseTime.Value.ToLocalTime());
+            if (data.Close.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.CLOSE, interval, data.Close.Value);
+            if (data.Final.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.FINAL, interval, data.Final.Value);
+            string intervalText = IntervalToCanonical(data.Interval);
+            if (!string.IsNullOrEmpty(intervalText))
+                CacheResult(BINANCE_CANDLE, instrument, RtdFields.INTERVAL, interval, intervalText);
 
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.TRADES, interval, data.TradeCount);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.QUOTE_VOL, interval, data.QuoteAssetVolume);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.VOL, interval, data.Volume);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_VOL, interval, data.TakerBuyBaseAssetVolume);
-            CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_QUOTE_VOL, interval, data.TakerBuyQuoteAssetVolume);
+            if (data.TradeCount.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.TRADES, interval, data.TradeCount.Value);
+            if (data.QuoteAssetVolume.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.QUOTE_VOL, interval, data.QuoteAssetVolume.Value);
+            if (data.Volume.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.VOL, interval, data.Volume.Value);
+            if (data.TakerBuyBaseAssetVolume.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_VOL, interval, data.TakerBuyBaseAssetVolume.Value);
+            if (data.TakerBuyQuoteAssetVolume.HasValue) CacheResult(BINANCE_CANDLE, instrument, RtdFields.TAKE_BUY_QUOTE_VOL, interval, data.TakerBuyQuoteAssetVolume.Value);
         }
 
         private object DecodeCandle(BinanceStreamKlineData stream, string field)
         {
-            var data = stream.Data;
+            var data = stream != null ? stream.Data : null;
             if (data == null) return SubscriptionManager.UninitializedValue;
             switch (field)
             {
-                case RtdFields.SYMBOL: return stream.Symbol;
-                case RtdFields.EVENT: return stream.Event;
-                case RtdFields.EVENT_TIME: return stream.EventTime.ToLocalTime();
+                case RtdFields.SYMBOL: return string.IsNullOrEmpty(stream.Symbol) ? SubscriptionManager.UninitializedValue : (object)stream.Symbol;
+                case RtdFields.EVENT: return string.IsNullOrEmpty(stream.Event) ? SubscriptionManager.UninitializedValue : (object)stream.Event;
+                case RtdFields.EVENT_TIME: return IsValidSpotTime(stream.EventTime) ? (object)stream.EventTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.FIRST_ID: return data.FirstTrade;
-                case RtdFields.LAST_ID: return data.LastTrade;
+                case RtdFields.FIRST_ID: return data.FirstTrade.HasValue ? (object)data.FirstTrade.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LAST_ID: return data.LastTrade.HasValue ? (object)data.LastTrade.Value : SubscriptionManager.UninitializedValue;
 
-                case RtdFields.HIGH: return data.High;
-                case RtdFields.LOW: return data.Low;
-                case RtdFields.OPEN: return data.Open;
-                case RtdFields.CLOSE: return data.Close;
-                case RtdFields.OPEN_TIME: return data.OpenTime.ToLocalTime();
-                case RtdFields.CLOSE_TIME: return data.CloseTime.ToLocalTime();
-                case RtdFields.FINAL: return data.Final;
-                case RtdFields.INTERVAL: return IntervalToCanonical(data.Interval);
+                case RtdFields.HIGH: return data.High.HasValue ? (object)data.High.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.LOW: return data.Low.HasValue ? (object)data.Low.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.OPEN: return data.Open.HasValue ? (object)data.Open.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.CLOSE: return data.Close.HasValue ? (object)data.Close.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.OPEN_TIME: return IsValidSpotTime(data.OpenTime) ? (object)data.OpenTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
+                case RtdFields.CLOSE_TIME: return IsValidSpotTime(data.CloseTime) ? (object)data.CloseTime.Value.ToLocalTime() : SubscriptionManager.UninitializedValue;
+                case RtdFields.FINAL: return data.Final.HasValue ? (object)data.Final.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.INTERVAL:
+                    string intervalText = IntervalToCanonical(data.Interval);
+                    return string.IsNullOrEmpty(intervalText) ? SubscriptionManager.UninitializedValue : (object)intervalText;
 
-                case RtdFields.TRADES: return data.TradeCount;
-                case RtdFields.QUOTE_VOL: return data.QuoteAssetVolume;
-                case RtdFields.VOL: return data.Volume;
-                case RtdFields.TAKE_BUY_VOL: return data.TakerBuyBaseAssetVolume;
-                case RtdFields.TAKE_BUY_QUOTE_VOL: return data.TakerBuyQuoteAssetVolume;
+                case RtdFields.TRADES: return data.TradeCount.HasValue ? (object)data.TradeCount.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.QUOTE_VOL: return data.QuoteAssetVolume.HasValue ? (object)data.QuoteAssetVolume.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.VOL: return data.Volume.HasValue ? (object)data.Volume.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.TAKE_BUY_VOL: return data.TakerBuyBaseAssetVolume.HasValue ? (object)data.TakerBuyBaseAssetVolume.Value : SubscriptionManager.UninitializedValue;
+                case RtdFields.TAKE_BUY_QUOTE_VOL: return data.TakerBuyQuoteAssetVolume.HasValue ? (object)data.TakerBuyQuoteAssetVolume.Value : SubscriptionManager.UninitializedValue;
             }
             return SubscriptionManager.UnsupportedField;
         }
@@ -706,14 +836,14 @@ namespace CryptoRtd
             lock (_sync)
             {
                 cached = state.Cache as BinanceStreamKlineData;
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
                 }
             }
             if (cached != null) return DecodeCandle(cached, field);
-            if (state.Cache is string) return state.Cache;
             if (launch)
             {
                 KlineInterval klineInterval = (KlineInterval)interval;
@@ -747,7 +877,8 @@ namespace CryptoRtd
             bool launch = false;
             lock (_sync)
             {
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
@@ -755,17 +886,19 @@ namespace CryptoRtd
             }
             object cached = state.Cache;
             if (cached is Binance24HPrice) return Decode24H((Binance24HPrice)cached, field);
-            if (cached is string) return cached;
             if (launch)
             {
-                Task.Run(async () =>
+                var task = Task.Run(async () =>
                 {
+                    string lastError = "unknown";
                     try
                     {
+                        if (_stopped || _cts.IsCancellationRequested || !IsStateCurrent(state)) return;
                         using (var client = new BinanceClient())
                         {
+                            if (_stopped || _cts.IsCancellationRequested) return;
                             var result = await client.Get24HPriceAsync(instrument).ConfigureAwait(false);
-                            if (_stopped || !IsStateCurrent(state)) return;
+                            if (_stopped || _cts.IsCancellationRequested || !IsStateCurrent(state)) return;
                             if (result != null && result.Success && result.Data != null)
                             {
                                 lock (_sync)
@@ -776,47 +909,29 @@ namespace CryptoRtd
                                     state.Active = true;
                                 }
                                 Cache24H(state.Instrument, result.Data);
-                                Log.Info("Get24HPrice received instrument={0}", instrument);
+                                Log.Debug("Get24HPrice received instrument={0}", instrument);
                             }
                             else
                             {
-                                string err = result != null && result.Error != null ? result.Error.Message : "no data";
-                                Log.Warn("Get24HPrice failed instrument={0} error={1}", instrument,
-                                    RtdLog.SanitizeOneLine(err, 200));
-                                SetStreamError(state, "ERROR: 24h request failed");
+                                lastError = result != null && result.Error != null ? result.Error.Message : "no data";
+                                FailState(state, "ERROR: 24h request failed", "24h request failed: " + lastError);
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Log.Warn("Get24HPrice exception instrument={0}: {1}", instrument, RtdLog.ErrorText(ex));
-                        if (!_stopped) SetStreamError(state, "ERROR: 24h request failed");
+                        if (_stopped || _cts.IsCancellationRequested) return;
+                        FailState(state, "ERROR: 24h request failed", "24h request exception: " + RtdLog.ErrorText(ex));
                     }
                 });
+                TrackTask(task);
             }
             return SubscriptionManager.UninitializedValue;
         }
 
-        private void SetStreamError(StreamState state, string error)
-        {
-            List<string> paths;
-            lock (_sync)
-            {
-                state.Pending = false;
-                state.Active = false;
-                if (!IsStateCurrentLocked(state)) return;
-                state.Cache = error;
-                paths = state.Paths.ToList();
-            }
-            foreach (var path in paths)
-            {
-                lock (_subMgr) { _subMgr.Set(path, error); }
-            }
-        }
-
         private void Cache24H(string instrument, Binance24HPrice data)
         {
-            CacheResult(BINANCE_24H, instrument, RtdFields.SYMBOL, data.Symbol ?? instrument);
+            if (!string.IsNullOrEmpty(data.Symbol)) CacheResult(BINANCE_24H, instrument, RtdFields.SYMBOL, data.Symbol);
             CacheResult(BINANCE_24H, instrument, RtdFields.FIRST_ID, data.FirstId);
             CacheResult(BINANCE_24H, instrument, RtdFields.LAST_ID, data.LastId);
             CacheResult(BINANCE_24H, instrument, RtdFields.QUOTE_VOL, data.QuoteVolume);
@@ -872,178 +987,238 @@ namespace CryptoRtd
             }
         }
 
-        // ---- DRIFT ----------------------------------------------------------
+        // ---- DRIFT (periodic refresh; errors are not cached forever) ---------
         private object SubscribeDrift(string origin, string instrument, string field)
         {
             var state = RegisterPath(origin, instrument, field, -1);
+            CancellationTokenSource loopCts = null;
             bool launch = false;
             lock (_sync)
             {
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.LoopCts == null && !_stopped && IsStateCurrentLocked(state))
                 {
+                    loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    state.LoopCts = loopCts;
                     state.Pending = true;
                     launch = true;
                 }
+                if (state.Cache is decimal) return state.Cache;
+                if (!string.IsNullOrEmpty(state.LastError)) return state.LastError;
             }
-            object cached = state.Cache;
-            if (cached is decimal) return cached;
-            if (cached is string) return cached;
-            if (launch)
+            if (launch && loopCts != null)
             {
-                Task.Run(async () =>
+                var captured = loopCts;
+                var task = Task.Run(async () => await DriftLoop(state, captured).ConfigureAwait(false));
+                TrackTask(task);
+            }
+            return SubscriptionManager.UninitializedValue;
+        }
+
+        private void SetDriftError(StreamState state, string error)
+        {
+            List<string> paths;
+            lock (_sync)
+            {
+                if (!IsStateCurrentLocked(state) || _stopped) return;
+                state.LastError = error;
+                state.Pending = false;
+                state.Active = false;
+                paths = state.Paths.ToList();
+            }
+            foreach (var path in paths)
+            {
+                lock (_subMgr) { _subMgr.Set(path, error); }
+            }
+        }
+
+        private async Task DriftLoop(StreamState state, CancellationTokenSource pcts)
+        {
+            var token = pcts.Token;
+            try
+            {
+                while (!_stopped && !token.IsCancellationRequested && IsStateCurrent(state))
                 {
+                    int delayMs = DriftRefreshMs;
                     try
                     {
+                        if (_stopped || token.IsCancellationRequested) break;
                         using (var client = new BinanceClient())
                         {
+                            if (_stopped || token.IsCancellationRequested) break;
                             var result = await client.GetServerTimeAsync().ConfigureAwait(false);
-                            if (_stopped || !IsStateCurrent(state)) return;
-                            if (result == null || !result.Success || result.Data == default(DateTime))
+                            if (_stopped || token.IsCancellationRequested || !IsStateCurrent(state)) break;
+                            if (result != null && result.Success && result.Data != default(DateTime))
+                            {
+                                DateTime server = result.Data.Kind == DateTimeKind.Local
+                                    ? result.Data
+                                    : result.Data.ToLocalTime();
+                                DateTime after = DateTime.Now;
+                                TimeSpan drift = after.Subtract(server);
+                                decimal seconds = Math.Round((decimal)drift.TotalSeconds, 3, MidpointRounding.AwayFromZero);
+                                List<string> paths;
+                                lock (_sync)
+                                {
+                                    if (_stopped || !IsStateCurrentLocked(state)) break;
+                                    state.Cache = seconds;
+                                    state.Pending = false;
+                                    state.Active = true;
+                                    state.LastError = null;
+                                    state.LastUpdatedUtc = DateTime.UtcNow;
+                                    paths = state.Paths.ToList();
+                                }
+                                foreach (var path in paths)
+                                {
+                                    lock (_subMgr) { _subMgr.Set(path, seconds); }
+                                }
+                            }
+                            else
                             {
                                 string err = result != null && result.Error != null ? result.Error.Message : "no data";
-                                Log.Warn("GetServerTime failed instrument={0} error={1}", instrument,
-                                    RtdLog.SanitizeOneLine(err, 200));
-                                SetStreamError(state, "ERROR: drift request failed");
-                                return;
-                            }
-                            DateTime server = result.Data.Kind == DateTimeKind.Local
-                                ? result.Data
-                                : result.Data.ToLocalTime();
-                            DateTime after = DateTime.Now;
-                            TimeSpan drift = after.Subtract(server);
-                            decimal seconds = Math.Round((decimal)drift.TotalSeconds, 3, MidpointRounding.AwayFromZero);
-                            lock (_sync)
-                            {
-                                if (!IsStateCurrentLocked(state)) return;
-                                state.Cache = seconds;
-                                state.Pending = false;
-                                state.Active = true;
-                            }
-                            foreach (var path in SnapshotPaths(state))
-                            {
-                                lock (_subMgr) { _subMgr.Set(path, seconds); }
+                                if (!_stopped && !token.IsCancellationRequested)
+                                {
+                                    Log.Warn("GetServerTime failed error={0}", RtdLog.SanitizeOneLine(err, 200));
+                                    SetDriftError(state, "ERROR: drift request failed");
+                                    delayMs = DriftRetryMs;
+                                }
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Log.Warn("GetServerTime exception instrument={0}: {1}", instrument, RtdLog.ErrorText(ex));
-                        if (!_stopped) SetStreamError(state, "ERROR: drift request failed");
+                        if (_stopped || token.IsCancellationRequested) break;
+                        Log.Warn("GetServerTime exception: {0}", RtdLog.ErrorText(ex));
+                        SetDriftError(state, "ERROR: drift request failed");
+                        delayMs = DriftRetryMs;
                     }
-                });
+                    try
+                    {
+                        await Task.Delay(delayMs, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { break; }
+                }
             }
-            return SubscriptionManager.UninitializedValue;
-        }
-
-        private List<string> SnapshotPaths(StreamState state)
-        {
-            lock (_sync)
+            catch (Exception ex)
             {
-                return state.Paths.ToList();
+                if (!_stopped && !token.IsCancellationRequested)
+                    Log.Warn("DRIFT loop failed: {0}", RtdLog.ErrorText(ex));
+            }
+            finally
+            {
+                lock (_sync)
+                {
+                    if (ReferenceEquals(state.LoopCts, pcts))
+                    {
+                        state.LoopCts = null;
+                        state.Pending = false;
+                    }
+                }
+                try { pcts.Dispose(); } catch { }
             }
         }
 
-        // ---- Legacy HISTORY -------------------------------------------------
+        // ---- Legacy HISTORY (compact scalar per field; tables via UDF) -------
         private object SubscribeHistory(string origin, string instrument, string field, int limit)
         {
             var state = RegisterPath(origin, instrument, field, limit);
             bool launch = false;
             lock (_sync)
             {
-                if (state.Cache == null && !state.Pending && !_stopped && IsStateCurrentLocked(state))
+                if (state.Cache == null && !state.Pending && !state.Active && state.Subscription == null &&
+                    !_stopped && IsStateCurrentLocked(state))
                 {
                     state.Pending = true;
                     launch = true;
                 }
             }
             object cached = state.Cache;
-            if (cached is BinanceRecentTrade[]) return DecodeHistoricTrade(instrument, (BinanceRecentTrade[])cached, field);
-            if (cached is string) return cached;
+            if (cached is BinanceRecentTrade[])
+                return DecodeHistoricTradeField(instrument, (BinanceRecentTrade[])cached, field);
             if (launch)
             {
-                Task.Run(async () =>
+                var task = Task.Run(async () =>
                 {
                     try
                     {
+                        if (_stopped || _cts.IsCancellationRequested || !IsStateCurrent(state)) return;
                         using (var client = new BinanceClient())
                         {
+                            if (_stopped || _cts.IsCancellationRequested) return;
                             var result = await client.GetHistoricalTradesAsync(instrument, limit).ConfigureAwait(false);
-                            if (_stopped || !IsStateCurrent(state)) return;
+                            if (_stopped || _cts.IsCancellationRequested || !IsStateCurrent(state)) return;
                             if (result != null && result.Success && result.Data != null)
                             {
-                                List<string> paths;
+                                Dictionary<string, string> paths;
+                                BinanceRecentTrade[] data = result.Data;
                                 lock (_sync)
                                 {
                                     if (!IsStateCurrentLocked(state)) return;
-                                    state.Cache = result.Data;
+                                    state.Cache = data;
                                     state.Pending = false;
                                     state.Active = true;
-                                    paths = state.Paths.ToList();
+                                    paths = new Dictionary<string, string>(state.PathFields, StringComparer.Ordinal);
                                 }
-                                string encoded = DecodeHistoricTrade(instrument, result.Data, field);
-                                foreach (var path in paths)
+                                foreach (var kv in paths)
                                 {
-                                    lock (_subMgr) { _subMgr.Set(path, encoded); }
+                                    object value = DecodeHistoricTradeField(instrument, data, kv.Value);
+                                    lock (_subMgr) { _subMgr.Set(kv.Key, value); }
                                 }
-                                Log.Info("GetHistoricalTrades received instrument={0} limit={1} count={2}",
-                                    instrument, limit, result.Data.Length);
+                                Log.Debug("GetHistoricalTrades received instrument={0} limit={1} count={2}", instrument, limit, data.Length);
                             }
                             else
                             {
                                 string err = result != null && result.Error != null ? result.Error.Message : "no data";
-                                Log.Warn("GetHistoricalTrades failed instrument={0} limit={1} error={2}",
-                                    instrument, limit, RtdLog.SanitizeOneLine(err, 200));
-                                SetStreamError(state, "ERROR: history request failed");
+                                FailState(state, "ERROR: history request failed", "history request failed: " + err);
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Log.Warn("GetHistoricalTrades exception instrument={0}: {1}", instrument, RtdLog.ErrorText(ex));
-                        if (!_stopped) SetStreamError(state, "ERROR: history request failed");
+                        if (_stopped || _cts.IsCancellationRequested) return;
+                        FailState(state, "ERROR: history request failed", "history request exception: " + RtdLog.ErrorText(ex));
                     }
                 });
+                TrackTask(task);
             }
             return SubscriptionManager.UninitializedValue;
         }
 
-        private string DecodeHistoricTrade(string instrument, BinanceRecentTrade[] arr, string field)
+        private static object DecodeHistoricTradeField(string instrument, BinanceRecentTrade[] arr, string field)
         {
-            object[,] result = new object[arr.Length + 1, 7];
-
-            result[0, 0] = RtdFields.SYMBOL;
-            result[0, 1] = RtdFields.TRADE_ID;
-            result[0, 2] = RtdFields.PRICE;
-            result[0, 3] = RtdFields.QUANTITY;
-            result[0, 4] = RtdFields.TRADE_TIME;
-            result[0, 5] = RtdFields.IS_BEST_MATCH;
-            result[0, 6] = RtdFields.BUYER_IS_MAKER;
-
-            for (int i = 1; i < arr.Length + 1; i++)
+            if (arr == null || arr.Length == 0) return SubscriptionManager.UninitializedValue;
+            var data = arr[0];
+            switch (field)
             {
-                var data = arr[i - 1];
-                result[i, 0] = instrument;
-                result[i, 1] = data.Id;
-                result[i, 2] = data.Price;
-                result[i, 3] = data.Quantity;
-                result[i, 4] = data.Time.ToLocalTime();
-                result[i, 5] = data.IsBestMatch;
-                result[i, 6] = data.IsBuyerMaker;
+                case RtdFields.SYMBOL: return instrument;
+                case RtdFields.TRADE_ID: return data.Id;
+                case RtdFields.PRICE: return data.Price;
+                case RtdFields.QUANTITY: return data.Quantity;
+                case RtdFields.TRADE_TIME: return data.Time.ToLocalTime();
+                case RtdFields.IS_BEST_MATCH: return data.IsBestMatch;
+                case RtdFields.BUYER_IS_MAKER: return data.IsBuyerMaker;
+                default: return SubscriptionManager.UnsupportedField;
             }
-            return JsonConvert.SerializeObject(result, Formatting.None, new JsonSerializerSettings
-            {
-                Culture = CultureInfo.InvariantCulture
-            });
         }
 
         // ---- Shared subscribe retry/cleanup ---------------------------------
         private void LaunchSubscription(StreamState state, string kind,
             Func<Task<CallResult<BinanceStreamSubscription>>> subscribe)
         {
-            Task.Run(async () =>
+            var task = Task.Run(async () =>
             {
                 try
                 {
+                    if (_stopped || _cts.IsCancellationRequested) return;
+                    // Existence check for syntactically valid but non-existent symbols.
+                    bool? symbolCheck = null;
+                    try { symbolCheck = SymbolValidation.Check("spot", state.Instrument); }
+                    catch { }
+                    if (_stopped || _cts.IsCancellationRequested) return;
+                    if (symbolCheck == true)
+                    {
+                        FailState(state, "ERROR: subscribe failed", "symbol rejected by Binance exchange");
+                        return;
+                    }
+
                     string lastError = "unknown";
                     for (int attempt = 1; attempt <= 3; attempt++)
                     {
@@ -1051,6 +1226,14 @@ namespace CryptoRtd
                         try
                         {
                             var result = await subscribe().ConfigureAwait(false);
+                            if (_stopped || _cts.IsCancellationRequested)
+                            {
+                                if (result != null && result.Data != null)
+                                {
+                                    try { socketClient.UnsubscribeFromStream(result.Data); } catch { }
+                                }
+                                return;
+                            }
                             if (result != null && result.Success && result.Data != null)
                             {
                                 bool keep;
@@ -1074,14 +1257,16 @@ namespace CryptoRtd
                                 return;
                             }
                             lastError = result != null && result.Error != null ? result.Error.Message : "no result";
-                            Log.Warn("Binance {0} subscribe attempt={1} failed instrument={2}: {3}",
-                                kind, attempt, state.Instrument, RtdLog.SanitizeOneLine(lastError, 200));
+                            if (!_stopped && !_cts.IsCancellationRequested)
+                                Log.Warn("Binance {0} subscribe attempt={1} failed instrument={2}: {3}",
+                                    kind, attempt, state.Instrument, RtdLog.SanitizeOneLine(lastError, 200));
                         }
                         catch (Exception ex)
                         {
                             lastError = RtdLog.ErrorText(ex);
-                            Log.Warn("Binance {0} subscribe attempt={1} exception instrument={2}: {3}",
-                                kind, attempt, state.Instrument, lastError);
+                            if (!_stopped && !_cts.IsCancellationRequested)
+                                Log.Warn("Binance {0} subscribe attempt={1} exception instrument={2}: {3}",
+                                    kind, attempt, state.Instrument, lastError);
                         }
                         if (attempt < 3)
                         {
@@ -1089,34 +1274,16 @@ namespace CryptoRtd
                                 return;
                         }
                     }
-                    bool current;
-                    List<string> paths = null;
-                    lock (_sync)
-                    {
-                        state.Pending = false;
-                        state.Active = false;
-                        current = !_stopped && IsStateCurrentLocked(state);
-                        if (current)
-                        {
-                            _states.Remove(state.Key);
-                            paths = state.Paths.ToList();
-                        }
-                    }
-                    Log.Error("Binance {0} subscribe gave up instrument={1}: {2}",
-                        kind, state.Instrument, lastError);
-                    if (current && paths != null)
-                    {
-                        foreach (var path in paths)
-                        {
-                            lock (_subMgr) { _subMgr.Set(path, "ERROR: subscribe failed"); }
-                        }
-                    }
+                    if (_stopped || _cts.IsCancellationRequested) return;
+                    FailState(state, "ERROR: subscribe failed", "gave up after 3 attempts: " + lastError);
                 }
                 catch (Exception ex)
                 {
-                    Log.Error(ex, "Binance {0} subscribe task failed instrument={1}", kind, state.Instrument);
+                    if (!_stopped && !_cts.IsCancellationRequested)
+                        Log.Error(ex, "Binance {0} subscribe task failed instrument={1}", kind, state.Instrument);
                 }
             });
+            TrackTask(task);
         }
     }
 }

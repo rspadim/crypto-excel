@@ -57,10 +57,13 @@ namespace CryptoRtd
             {
                 if (_closed)
                     return;
-                if (_receiveThread != null && _receiveThread.IsAlive)
+                if (_running && _receiveThread != null && _receiveThread.IsAlive)
                     return;
-                try { _cancellationTokenSource?.Dispose(); } catch { }
-                try { _socket?.Dispose(); } catch { }
+                if (_receiveThread == null || !_receiveThread.IsAlive)
+                {
+                    try { _cancellationTokenSource?.Dispose(); } catch { }
+                    try { _socket?.Dispose(); } catch { }
+                }
                 var cts = new CancellationTokenSource();
                 _cancellationTokenSource = cts;
                 _socket = new ClientWebSocket();
@@ -86,17 +89,27 @@ namespace CryptoRtd
             }
         }
 
+        static void ObserveAbandoned(Task task)
+        {
+            if (task == null || task.IsCompleted) return;
+            task.ContinueWith(t => { var ignored = t.Exception; },
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+        }
+
         void RunSession(int session, CancellationTokenSource cts)
         {
             var token = cts.Token;
             while (!token.IsCancellationRequested && IsSessionActive(session))
             {
+                Task loopTask = null;
                 try
                 {
-                    ReceiveLoop(session, cts).Wait(token);
+                    loopTask = ReceiveLoop(session, cts);
+                    loopTask.Wait(token);
                 }
                 catch (OperationCanceledException)
                 {
+                    ObserveAbandoned(loopTask);
                     Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
                     break;
                 }
@@ -105,6 +118,7 @@ namespace CryptoRtd
                     if (token.IsCancellationRequested || !IsSessionActive(session) ||
                         ae.InnerExceptions.All(e => e is OperationCanceledException || e is ObjectDisposedException))
                     {
+                        ObserveAbandoned(loopTask);
                         Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
                         break;
                     }
@@ -386,20 +400,38 @@ namespace CryptoRtd
             return SendStringAsync(socket, message, CancellationToken.None);
         }
 
-        public async Task SendStringAsync(string message)
+        public Task SendStringAsync(string message)
+        {
+            return SendStringAsync(message, CancellationToken.None);
+        }
+
+        public async Task SendStringAsync(string message, CancellationToken cancellationToken)
         {
             ClientWebSocket socket;
-            CancellationToken token;
+            CancellationToken sessionToken;
             lock (_stateLock)
             {
                 socket = _socket;
-                token = _cancellationTokenSource != null ? _cancellationTokenSource.Token : CancellationToken.None;
+                sessionToken = _cancellationTokenSource != null ? _cancellationTokenSource.Token : CancellationToken.None;
             }
             if (socket == null || socket.State != WebSocketState.Open)
                 throw new InvalidOperationException("WebSocket is not connected");
-            await _sendLock.WaitAsync(token).ConfigureAwait(false);
+            CancellationTokenSource linked = null;
+            CancellationToken token;
+            if (cancellationToken.CanBeCanceled && sessionToken.CanBeCanceled)
+            {
+                linked = CancellationTokenSource.CreateLinkedTokenSource(sessionToken, cancellationToken);
+                token = linked.Token;
+            }
+            else
+            {
+                token = cancellationToken.CanBeCanceled ? cancellationToken : sessionToken;
+            }
+            bool acquired = false;
             try
             {
+                await _sendLock.WaitAsync(token).ConfigureAwait(false);
+                acquired = true;
                 lock (_stateLock)
                 {
                     if (!ReferenceEquals(_socket, socket) || socket.State != WebSocketState.Open)
@@ -409,7 +441,14 @@ namespace CryptoRtd
             }
             finally
             {
-                try { _sendLock.Release(); } catch { }
+                if (acquired)
+                {
+                    try { _sendLock.Release(); } catch { }
+                }
+                if (linked != null)
+                {
+                    try { linked.Dispose(); } catch { }
+                }
             }
         }
     }
@@ -430,32 +469,53 @@ namespace CryptoRtd
 
     public class GdaxWebSocketClient : WebSocketClientBase
     {
-        readonly HashSet<string> _subscribedInstruments = new HashSet<string>();
+        readonly HashSet<string> _subscribedInstruments = new HashSet<string>(StringComparer.Ordinal);
         readonly object _instrumentsLock = new object();
+        readonly SemaphoreSlim _tickerOpLock = new SemaphoreSlim(1, 1);
 
         public GdaxWebSocketClient(Uri endpoint) : base(endpoint)
         {
         }
 
-        protected override Task ResubscribeInstruments()
+        protected override async Task ResubscribeInstruments()
         {
-            string[] subscribeThese;
-
-            lock (_instrumentsLock)
+            await _tickerOpLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                subscribeThese = _subscribedInstruments.ToArray();
+                string[] subscribeThese;
+                lock (_instrumentsLock)
+                {
+                    subscribeThese = _subscribedInstruments.ToArray();
+                }
+                if (subscribeThese.Length == 0)
+                {
+                    Log.Debug("Gdax resubscribe skipped: no products subscribed yet");
+                    return;
+                }
+                Log.Debug("Gdax resubscribe sending products=[{0}]", string.Join(",", subscribeThese));
+                await SendSubscribeMessage(subscribeThese, CancellationToken.None).ConfigureAwait(false);
             }
-
-            if (subscribeThese.Length == 0)
+            finally
             {
-                Log.Debug("Gdax resubscribe skipped: no products subscribed yet");
-                return Task.FromResult(0);
+                try { _tickerOpLock.Release(); } catch { }
             }
-
-            return SubscribeTickers(subscribeThese);
         }
 
-        public async Task SubscribeTickers(params string[] instruments)
+        Task SendSubscribeMessage(string[] products, CancellationToken token)
+        {
+            var msg = new JObject();
+            msg["type"] = "subscribe";
+            msg["channels"] = new JArray("ticker");
+            msg["product_ids"] = new JArray(products);
+            return SendStringAsync(msg.ToString(), token);
+        }
+
+        public Task SubscribeTickers(params string[] instruments)
+        {
+            return SubscribeTickers(CancellationToken.None, null, instruments);
+        }
+
+        public async Task SubscribeTickers(CancellationToken token, Func<string, bool> stillWanted, params string[] instruments)
         {
             List<string> clean = new List<string>();
             if (instruments != null)
@@ -474,46 +534,69 @@ namespace CryptoRtd
                 return;
             }
 
-            Log.Debug("Gdax SubscribeTickers sending products=[{0}]", string.Join(",", clean));
-            var msg = new JObject();
-            msg["type"] = "subscribe";
-            msg["channels"] = new JArray("ticker");
-            msg["product_ids"] = new JArray(clean);
-
-            await SendStringAsync(msg.ToString()).ConfigureAwait(false);
-            lock (_instrumentsLock)
+            await _tickerOpLock.WaitAsync(token).ConfigureAwait(false);
+            try
             {
+                if (token.IsCancellationRequested) return;
+                List<string> toSend = new List<string>();
                 foreach (var p in clean)
-                    _subscribedInstruments.Add(p);
+                {
+                    bool wanted = stillWanted == null || stillWanted(p);
+                    if (wanted) toSend.Add(p);
+                }
+                if (token.IsCancellationRequested || toSend.Count == 0) return;
+                Log.Debug("Gdax SubscribeTickers sending products=[{0}]", string.Join(",", toSend));
+                await SendSubscribeMessage(toSend.ToArray(), token).ConfigureAwait(false);
+                lock (_instrumentsLock)
+                {
+                    foreach (var p in toSend)
+                        _subscribedInstruments.Add(p);
+                }
+            }
+            finally
+            {
+                try { _tickerOpLock.Release(); } catch { }
             }
         }
 
         public void UnsubscribeTickers(string product)
         {
+            var ignored = UnsubscribeTickersAsync(product);
+        }
+
+        public async Task UnsubscribeTickersAsync(string product)
+        {
             if (string.IsNullOrWhiteSpace(product)) return;
             string normalized = product.Trim().ToUpperInvariant();
-            bool wasKnown;
-            lock (_instrumentsLock)
-            {
-                wasKnown = _subscribedInstruments.Remove(normalized);
-            }
-            if (!wasKnown) return;
             try
             {
-                var msg = new JObject();
-                msg["type"] = "unsubscribe";
-                msg["channels"] = new JArray("ticker");
-                msg["product_ids"] = new JArray(normalized);
-                var task = SendStringAsync(msg.ToString());
-                task.ContinueWith(t =>
-                {
-                    if (t.IsFaulted)
-                        Log.Debug("Gdax unsubscribe send failed product={0}: {1}", normalized, RtdLog.ErrorText(t.Exception));
-                }, TaskScheduler.Default);
+                await _tickerOpLock.WaitAsync().ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch { return; }
+            try
             {
-                Log.Debug(ex, "Gdax unsubscribe failed product={0}", normalized);
+                bool wasKnown;
+                lock (_instrumentsLock)
+                {
+                    wasKnown = _subscribedInstruments.Remove(normalized);
+                }
+                if (!wasKnown) return;
+                try
+                {
+                    var msg = new JObject();
+                    msg["type"] = "unsubscribe";
+                    msg["channels"] = new JArray("ticker");
+                    msg["product_ids"] = new JArray(normalized);
+                    await SendStringAsync(msg.ToString()).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug("Gdax unsubscribe send failed product={0}: {1}", normalized, RtdLog.ErrorText(ex));
+                }
+            }
+            finally
+            {
+                try { _tickerOpLock.Release(); } catch { }
             }
         }
 

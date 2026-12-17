@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+using System;
+using System.Collections.Generic;
 using Binance.Net.Objects;
 using CryptoExchange.Net.Converters;
 
@@ -8,6 +9,11 @@ namespace Binance.Net.Converters
     {
         public KlineIntervalConverter(): this(true) { }
         public KlineIntervalConverter(bool quotes) : base(quotes) { }
+
+        public override bool CanConvert(Type objectType)
+        {
+            return objectType == typeof(KlineInterval) || objectType == typeof(KlineInterval?);
+        }
 
         protected override Dictionary<KlineInterval, string> Mapping => new Dictionary<KlineInterval, string>()
         {

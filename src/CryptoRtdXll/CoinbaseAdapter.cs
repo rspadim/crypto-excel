@@ -44,6 +44,7 @@ namespace CryptoRtd
         readonly Dictionary<string, HashSet<string>> _productPaths = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         readonly Dictionary<string, Task> _retryTasks = new Dictionary<string, Task>(StringComparer.Ordinal);
         readonly Dictionary<string, CancellationTokenSource> _productCts = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+        readonly List<Task> _idleTasks = new List<Task>();
         volatile bool _stopped;
         volatile bool _started;
 
@@ -85,9 +86,10 @@ namespace CryptoRtd
             List<CancellationTokenSource> productCts;
             lock (_sync)
             {
-                tasks = _retryTasks.Values.ToList();
+                tasks = _retryTasks.Values.Concat(_idleTasks).ToList();
                 productCts = _productCts.Values.ToList();
                 _retryTasks.Clear();
+                _idleTasks.Clear();
                 _productCts.Clear();
                 _pathRefs.Clear();
                 _productPaths.Clear();
@@ -98,14 +100,10 @@ namespace CryptoRtd
                 try { pcts.Cancel(); } catch { }
             }
             try { _socket.ClosePermanently(); }
-            catch (Exception ex) { Log.Warn(ex, "Coinbase adapter stop error"); }
+            catch (Exception ex) { if (!_stopped) Log.Warn(ex, "Coinbase adapter stop error"); }
             try { _socket.ClearSubscribedInstruments(); } catch { }
             try { Task.WaitAll(tasks.ToArray(), 1500); }
-            catch (Exception ex) { Log.Debug(ex, "Coinbase retry task wait error"); }
-            foreach (var pcts in productCts)
-            {
-                try { pcts.Dispose(); } catch { }
-            }
+            catch (Exception ex) { Log.Debug(ex, "Coinbase background task wait error"); }
         }
 
         public static string NormalizeField(string field)
@@ -142,6 +140,7 @@ namespace CryptoRtd
 
             string path = SubscriptionManager.FormatPath(COINBASE, string.Empty, product, field);
             bool startRetry = false;
+            bool needRestartSocket = false;
             lock (_sync)
             {
                 if (_stopped) return SubscriptionManager.UninitializedValue;
@@ -159,9 +158,15 @@ namespace CryptoRtd
                 {
                     var pcts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                     _productCts[product] = pcts;
-                    _retryTasks[product] = LaunchRetry(product, pcts);
+                    if (_started && !_socket.IsRunning)
+                        needRestartSocket = true;
                     startRetry = true;
+                    _retryTasks[product] = LaunchRetry(product, pcts);
                 }
+            }
+            if (needRestartSocket)
+            {
+                try { _socket.Start(); } catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
             }
             if (startRetry)
                 Log.Info("Subscribing Coinbase product={0}", product);
@@ -176,6 +181,7 @@ namespace CryptoRtd
             string path = SubscriptionManager.FormatPath(COINBASE, string.Empty, product, field);
             string toUnsubscribe = null;
             CancellationTokenSource toCancel = null;
+            bool becameIdle = false;
             lock (_sync)
             {
                 int refs;
@@ -198,24 +204,66 @@ namespace CryptoRtd
                         if (_productCts.TryGetValue(product, out toCancel))
                             _productCts.Remove(product);
                         toUnsubscribe = product;
+                        becameIdle = _productPaths.Count == 0;
                     }
                 }
             }
             if (toCancel != null)
             {
                 try { toCancel.Cancel(); } catch { }
-                try { toCancel.Dispose(); } catch { }
             }
             if (toUnsubscribe != null)
             {
-                try { _socket.UnsubscribeTickers(toUnsubscribe); }
-                catch (Exception ex) { Log.Debug(ex, "Coinbase unsubscribe failed product={0}", toUnsubscribe); }
+                if (becameIdle && !_stopped)
+                {
+                    string closingProduct = toUnsubscribe;
+                    var idleTask = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await _socket.UnsubscribeTickersAsync(closingProduct).ConfigureAwait(false);
+                            bool stillIdle;
+                            lock (_sync) { stillIdle = _productPaths.Count == 0; }
+                            if (stillIdle && !_stopped)
+                            {
+                                Log.Info("Coinbase adapter idle; disconnecting socket");
+                                try { _socket.Disconnect(); } catch (Exception ex) { Log.Debug(ex, "Coinbase idle disconnect failed"); }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!_stopped) Log.Debug(ex, "Coinbase idle unsubscribe failed");
+                        }
+                    });
+                    idleTask.ContinueWith(t =>
+                    {
+                        var ignored = t.Exception;
+                        RemoveIdleTask(t);
+                    }, TaskScheduler.Default);
+                    lock (_sync)
+                    {
+                        _idleTasks.RemoveAll(t => t.IsCompleted);
+                        if (!idleTask.IsCompleted)
+                            _idleTasks.Add(idleTask);
+                    }
+                }
+                else
+                {
+                    try { _socket.UnsubscribeTickers(toUnsubscribe); }
+                    catch (Exception ex) { Log.Debug(ex, "Coinbase unsubscribe failed product={0}", toUnsubscribe); }
+                }
             }
+        }
+
+        private void RemoveIdleTask(Task task)
+        {
+            lock (_sync) { _idleTasks.Remove(task); }
         }
 
         private Task LaunchRetry(string product, CancellationTokenSource pcts)
         {
-            return Task.Run(async () =>
+            Task task = null;
+            task = Task.Run(async () =>
             {
                 var token = pcts.Token;
                 int maxAttempts = 12;
@@ -230,43 +278,73 @@ namespace CryptoRtd
                             stillWanted = _productPaths.ContainsKey(product);
                         }
                         if (!stillWanted) return;
+                        if (_started && !_stopped && !_socket.IsRunning)
+                        {
+                            try { _socket.Start(); } catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
+                        }
                         try
                         {
-                            await _socket.SubscribeTickers(product).ConfigureAwait(false);
+                            Func<string, bool> desired = p =>
+                            {
+                                lock (_sync) { return _productPaths.ContainsKey(p); }
+                            };
+                            await _socket.SubscribeTickers(token, desired, product).ConfigureAwait(false);
                             if (_stopped)
                             {
-                                _socket.RemoveSubscribedInstrument(product);
+                                _socket.UnsubscribeTickers(product);
                                 return;
                             }
+                            bool wantedAfter = false;
                             lock (_sync)
                             {
-                                if (_productPaths.ContainsKey(product))
+                                wantedAfter = _productPaths.ContainsKey(product);
+                                if (wantedAfter)
                                     _subscribedProducts.Add(product);
+                            }
+                            if (!wantedAfter || token.IsCancellationRequested)
+                            {
+                                lock (_sync) { _subscribedProducts.Remove(product); }
+                                _socket.UnsubscribeTickers(product);
+                                return;
                             }
                             Log.Info("SubscribeTickers sent product={0} attempt={1}", product, attempt);
                             return;
                         }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
                         catch (Exception ex)
                         {
+                            if (_stopped || token.IsCancellationRequested) return;
                             Log.Debug("SubscribeTickers failed product={0} attempt={1}: {2}",
                                 product, attempt, RtdLog.ErrorText(ex));
                         }
                         if (attempt < maxAttempts)
                         {
-                            if (token.WaitHandle.WaitOne(250 * Math.Min(attempt, 4)))
+                            try
+                            {
+                                await Task.Delay(250 * Math.Min(attempt, 4), token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
                                 return;
+                            }
                         }
                     }
                     lock (_sync)
                     {
                         _subscribedProducts.Remove(product);
                     }
-                    Log.Error("SubscribeTickers gave up product={0} after {1} attempts", product, maxAttempts);
-                    SetProductError(product, "ERROR: subscribe failed");
+                    if (!_stopped && !token.IsCancellationRequested)
+                    {
+                        Log.Warn("SubscribeTickers gave up product={0} after {1} attempts", product, maxAttempts);
+                        SetProductError(product, "ERROR: subscribe failed");
+                    }
                 }
                 catch (Exception ex)
                 {
-                    if (!(ex is OperationCanceledException))
+                    if (!_stopped && !(ex is OperationCanceledException) && !(ex is ObjectDisposedException))
                         Log.Error(ex, "Coinbase subscribe task failed product={0}", product);
                 }
                 finally
@@ -279,9 +357,14 @@ namespace CryptoRtd
                             _productCts.Remove(product);
                             _retryTasks.Remove(product);
                         }
+                        Task currentTask;
+                        if (_retryTasks.TryGetValue(product, out currentTask) && ReferenceEquals(currentTask, task))
+                            _retryTasks.Remove(product);
                     }
+                    try { pcts.Dispose(); } catch { }
                 }
             });
+            return task;
         }
 
         private void SetProductError(string product, string error)
@@ -300,6 +383,27 @@ namespace CryptoRtd
             }
         }
 
+        private static bool IsProductTokenChar(char c)
+        {
+            return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+        }
+
+        private static bool ContainsProductToken(string text, string product)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(product)) return false;
+            string up = text.ToUpperInvariant();
+            int idx = 0;
+            while ((idx = up.IndexOf(product, idx, StringComparison.Ordinal)) >= 0)
+            {
+                bool leftOk = idx == 0 || !IsProductTokenChar(up[idx - 1]);
+                int end = idx + product.Length;
+                bool rightOk = end >= up.Length || !IsProductTokenChar(up[end]);
+                if (leftOk && rightOk) return true;
+                idx = end;
+            }
+            return false;
+        }
+
         private void OnMessage(object sender, WebSocketMessageEventArgs e)
         {
             if (_stopped) return;
@@ -312,10 +416,10 @@ namespace CryptoRtd
                 {
                     string message = (string)msg["message"] ?? string.Empty;
                     string reason = (string)msg["reason"] ?? string.Empty;
+                    string productId = ((string)msg["product_id"] ?? string.Empty).Trim().ToUpperInvariant();
                     Log.Warn("Coinbase error message={0} reason={1}",
                         RtdLog.SanitizeOneLine(message, 200), RtdLog.SanitizeOneLine(reason, 200));
-                    HandleServerError(product => reason.IndexOf(product, StringComparison.OrdinalIgnoreCase) >= 0
-                        || message.IndexOf(product, StringComparison.OrdinalIgnoreCase) >= 0);
+                    HandleServerError(message, reason, productId);
                     return;
                 }
                 if (type == "subscriptions")
@@ -354,32 +458,61 @@ namespace CryptoRtd
             }
         }
 
-        private void HandleServerError(Func<string, bool> matcher)
+        private void HandleServerError(string message, string reason, string productId)
         {
             List<string> affected = new List<string>();
-            List<CancellationTokenSource> toCancel = new List<CancellationTokenSource>();
             lock (_sync)
             {
-                foreach (var product in _subscribedProducts.ToList())
+                var candidates = new HashSet<string>(_subscribedProducts, StringComparer.Ordinal);
+                foreach (var p in _retryTasks.Keys) candidates.Add(p);
+                foreach (var p in _productPaths.Keys) candidates.Add(p);
+                foreach (var product in candidates)
                 {
-                    if (matcher(product))
+                    if ((productId.Length > 0 && string.Equals(product, productId, StringComparison.OrdinalIgnoreCase)) ||
+                        ContainsProductToken(reason, product) ||
+                        ContainsProductToken(message, product))
                     {
-                        _subscribedProducts.Remove(product);
-                        _retryTasks.Remove(product);
                         affected.Add(product);
                     }
                 }
-                foreach (var product in _retryTasks.Keys.ToList())
+            }
+            if (affected.Count == 0)
+            {
+                bool subscribeError = message.IndexOf("subscribe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      reason.IndexOf("subscribe", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (subscribeError)
                 {
-                    if (_productPaths.ContainsKey(product) && matcher(product))
+                    lock (_sync)
                     {
-                        _retryTasks.Remove(product);
-                        if (!affected.Contains(product))
-                            affected.Add(product);
+                        foreach (var p in _retryTasks.Keys)
+                        {
+                            if (!affected.Contains(p)) affected.Add(p);
+                        }
+                        if (affected.Count == 0)
+                        {
+                            foreach (var p in _subscribedProducts)
+                            {
+                                if (!affected.Contains(p)) affected.Add(p);
+                            }
+                        }
                     }
+                    if (affected.Count > 0)
+                        Log.Warn("Coinbase generic subscribe error; invalidating products=[{0}]", string.Join(",", affected));
                 }
+            }
+            if (affected.Count == 0) return;
+            InvalidateProducts(affected);
+        }
+
+        private void InvalidateProducts(List<string> affected)
+        {
+            List<CancellationTokenSource> toCancel = new List<CancellationTokenSource>();
+            lock (_sync)
+            {
                 foreach (var product in affected)
                 {
+                    _subscribedProducts.Remove(product);
+                    _retryTasks.Remove(product);
                     CancellationTokenSource pcts;
                     if (_productCts.TryGetValue(product, out pcts))
                     {
@@ -391,11 +524,10 @@ namespace CryptoRtd
             foreach (var pcts in toCancel)
             {
                 try { pcts.Cancel(); } catch { }
-                try { pcts.Dispose(); } catch { }
             }
             foreach (var product in affected)
             {
-                _socket.RemoveSubscribedInstrument(product);
+                _socket.UnsubscribeTickers(product);
                 Log.Warn("Coinbase product rejected/invalidated product={0}", product);
                 SetProductError(product, "ERROR: subscribe failed");
             }

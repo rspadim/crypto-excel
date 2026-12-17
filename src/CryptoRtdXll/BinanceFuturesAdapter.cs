@@ -80,6 +80,7 @@ namespace CryptoRtd
             public string Key;
             public string Url;
             public RawWebSocketClient Client;
+            public Action<JObject> Handler;
             public readonly HashSet<string> Paths = new HashSet<string>(StringComparer.Ordinal);
         }
 
@@ -178,21 +179,21 @@ namespace CryptoRtd
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
                         key = (coin ? "coin" : "usdm") + ":mark:" + symbol;
-                        url = baseUrl + lower + "@markPrice@1s";
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@markPrice@1s";
                         handler = msg => HandleMarkPrice(origin, symbol, msg);
                     }
                     else if (BookFields.Contains(field))
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmPublic;
                         key = (coin ? "coin" : "usdm") + ":book:" + symbol;
-                        url = baseUrl + lower + "@bookTicker";
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@bookTicker";
                         handler = msg => HandleBookTicker(origin, symbol, msg);
                     }
                     else
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
                         key = (coin ? "coin" : "usdm") + ":ticker:" + symbol;
-                        url = baseUrl + lower + "@ticker";
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@ticker";
                         handler = msg => HandleTicker(origin, symbol, msg);
                     }
                     break;
@@ -200,9 +201,11 @@ namespace CryptoRtd
                 case BINANCE_FUTURES_DEPTH:
                 case BINANCE_FUTURES_COIN_DEPTH:
                     {
+                        if (num < 0 || num > 9)
+                            return "ERROR: Invalid depth (expected 0..9)";
                         string baseUrl = coin ? CoinmMarket : UsdmPublic;
                         key = (coin ? "coin" : "usdm") + ":depth:" + symbol;
-                        url = baseUrl + lower + "@depth10";
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@depth10";
                         handler = msg => HandleDepth(origin, symbol, msg);
                         break;
                     }
@@ -215,7 +218,7 @@ namespace CryptoRtd
                             return "ERROR: Invalid interval (expected 0..14)";
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
                         key = (coin ? "coin" : "usdm") + ":kline:" + symbol + ":" + interval;
-                        url = baseUrl + lower + "@kline_" + Intervals[interval];
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@kline_" + Intervals[interval];
                         handler = msg => HandleCandle(origin, symbol, interval, msg);
                         break;
                     }
@@ -225,7 +228,7 @@ namespace CryptoRtd
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
                         key = (coin ? "coin" : "usdm") + ":aggTrade:" + symbol;
-                        url = baseUrl + lower + "@aggTrade";
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@aggTrade";
                         handler = msg => HandleTrade(origin, symbol, msg);
                         break;
                     }
@@ -236,7 +239,6 @@ namespace CryptoRtd
 
             string path = PathOf(origin, instrument, field, num);
             bool launch = false;
-            RawWebSocketClient clientToStart = null;
             lock (_sync)
             {
                 if (_stopped) return SubscriptionManager.UninitializedValue;
@@ -247,58 +249,133 @@ namespace CryptoRtd
                 SocketState state;
                 if (!_socketStates.TryGetValue(key, out state))
                 {
-                    state = new SocketState { Key = key, Url = url };
-                    state.Client = new RawWebSocketClient(new Uri(url));
-                    var capturedState = state;
-                    state.Client.MessageReceived += (sender, e) =>
-                    {
-                        try
-                        {
-                            if (_stopped) return;
-                            lock (_sync)
-                            {
-                                SocketState current;
-                                if (!_socketStates.TryGetValue(capturedState.Key, out current) || !ReferenceEquals(current, capturedState))
-                                    return;
-                            }
-                            var msg = e.Message as JObject;
-                            if (msg == null) return;
-                            string evt = (string)msg["e"];
-                            if (evt == "error" || msg["code"] != null)
-                            {
-                                Log.Warn("Futures stream error key={0} message={1}",
-                                    capturedState.Key,
-                                    RtdLog.SanitizeOneLine((string)msg["msg"] ?? msg.ToString(), 200));
-                                return;
-                            }
-                            handler(msg);
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Error(ex, "Error handling futures stream message key={0}", capturedState.Key);
-                        }
-                    };
+                    state = new SocketState { Key = key, Url = url, Handler = handler };
                     _socketStates[key] = state;
-                    _sockets[key] = state.Client;
-                    clientToStart = state.Client;
                     launch = true;
                 }
                 state.Paths.Add(path);
                 _pathToSocket[path] = key;
-            }
-
-            if (launch && clientToStart != null)
-            {
-                Log.Info("Opening futures stream key={0} url={1}", key, url);
-                var client = clientToStart;
-                Task.Run(() =>
+                if (launch)
                 {
-                    try { client.Start(); }
-                    catch (Exception ex) { Log.Error(ex, "Futures stream failed to start key={0} url={1}", key, url); }
-                });
+                    var capturedState = state;
+                    string checkKind = coin ? "coinm" : "usdm";
+                    Task.Run(async () =>
+                    {
+                        try
+                        {
+                            if (_stopped) return;
+                            bool? symbolCheck = null;
+                            try { symbolCheck = SymbolValidation.Check(checkKind, symbol); }
+                            catch { }
+                            if (_stopped) return;
+                            if (symbolCheck == true)
+                            {
+                                FailSocketState(capturedState, "ERROR: subscribe failed", "symbol rejected by Binance exchange");
+                                return;
+                            }
+                            RawWebSocketClient client = null;
+                            string startUrl = null;
+                            lock (_sync)
+                            {
+                                if (_stopped) return;
+                                SocketState current;
+                                if (!_socketStates.TryGetValue(capturedState.Key, out current) || !ReferenceEquals(current, capturedState))
+                                    return;
+                                startUrl = capturedState.Url;
+                                client = new RawWebSocketClient(new Uri(startUrl));
+                                var stateRef = capturedState;
+                                var h = stateRef.Handler;
+                                client.MessageReceived += (sender, e) =>
+                                {
+                                    try
+                                    {
+                                        if (_stopped) return;
+                                        lock (_sync)
+                                        {
+                                            SocketState cur;
+                                            if (!_socketStates.TryGetValue(stateRef.Key, out cur) || !ReferenceEquals(cur, stateRef))
+                                                return;
+                                        }
+                                        var msg = e.Message as JObject;
+                                        if (msg == null) return;
+                                        string evt = (string)msg["e"];
+                                        if (evt == "error" || msg["code"] != null)
+                                        {
+                                            Log.Warn("Futures stream error key={0} message={1}",
+                                                stateRef.Key,
+                                                RtdLog.SanitizeOneLine((string)msg["msg"] ?? msg.ToString(), 200));
+                                            return;
+                                        }
+                                        if (h != null) h(msg);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Log.Error(ex, "Error handling futures stream message key={0}", stateRef.Key);
+                                    }
+                                };
+                                capturedState.Client = client;
+                                _sockets[capturedState.Key] = client;
+                            }
+                            if (_stopped || client == null) return;
+                            Log.Info("Opening futures stream key={0} url={1}", capturedState.Key, startUrl);
+                            try { client.Start(); }
+                            catch (Exception ex)
+                            {
+                                if (!_stopped)
+                                    Log.Error(ex, "Futures stream failed to start key={0} url={1}", capturedState.Key, startUrl);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!_stopped)
+                                Log.Error(ex, "Futures stream validation/start failed key={0} url={1}", key, url);
+                        }
+                    });
+                }
             }
 
             return SubscriptionManager.UninitializedValue;
+        }
+
+        private void FailSocketState(SocketState state, string cellError, string reason)
+        {
+            List<string> paths = null;
+            RawWebSocketClient client = null;
+            lock (_sync)
+            {
+                SocketState current;
+                if (_socketStates.TryGetValue(state.Key, out current) && ReferenceEquals(current, state))
+                {
+                    _socketStates.Remove(state.Key);
+                    _sockets.Remove(state.Key);
+                    paths = state.Paths.ToList();
+                    foreach (var p in paths)
+                    {
+                        _pathRefs.Remove(p);
+                        string mapped;
+                        if (_pathToSocket.TryGetValue(p, out mapped) && mapped == state.Key)
+                            _pathToSocket.Remove(p);
+                    }
+                    state.Paths.Clear();
+                    client = state.Client;
+                    state.Client = null;
+                }
+            }
+            if (client != null)
+            {
+                try { client.ClosePermanently(); } catch { }
+            }
+            if (!_stopped)
+            {
+                if (paths != null && !string.IsNullOrEmpty(cellError))
+                {
+                    foreach (var path in paths)
+                    {
+                        lock (_subMgr) { _subMgr.Set(path, cellError); }
+                    }
+                }
+                Log.Warn("Futures stream failed key={0}: {1}", state.Key, RtdLog.SanitizeOneLine(reason ?? "unknown error", 240));
+            }
         }
 
         public void Unsubscribe(string origin, string instrument, string field, int num)
@@ -365,7 +442,7 @@ namespace CryptoRtd
                 tasks.Add(Task.Run(() =>
                 {
                     try { c.ClosePermanently(); }
-                    catch (Exception ex) { Log.Warn(ex, "Futures stream stop error"); }
+                    catch (Exception ex) { if (!_stopped) Log.Warn(ex, "Futures stream stop error"); }
                 }));
             }
             try { Task.WaitAll(tasks.ToArray(), 2500); }
@@ -542,8 +619,6 @@ namespace CryptoRtd
             PutDecN(origin, symbol, "CLOSE", interval, k["c"]);
             PutBoolN(origin, symbol, "FINAL", interval, k["x"]);
             string intervalText = (string)k["i"];
-            if (string.IsNullOrEmpty(intervalText))
-                intervalText = (interval >= 0 && interval < Intervals.Length) ? Intervals[interval] : null;
             if (!string.IsNullOrEmpty(intervalText))
                 PutN(origin, symbol, "INTERVAL", interval, intervalText);
             PutLongN(origin, symbol, "TRADES", interval, k["n"]);

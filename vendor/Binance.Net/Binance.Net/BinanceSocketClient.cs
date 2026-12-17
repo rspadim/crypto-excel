@@ -123,7 +123,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToKlineStreamAsync(string[] symbols, KlineInterval interval, Action<BinanceStreamKlineData> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLowerInvariant() + KlineStreamEndpoint + "_" + JsonConvert.SerializeObject(interval, new KlineIntervalConverter(false))).ToArray();
+            symbols = symbols.Select(a => Uri.EscapeDataString(a.ToLowerInvariant()) + KlineStreamEndpoint + "_" + JsonConvert.SerializeObject(interval, new KlineIntervalConverter(false))).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -157,7 +157,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToDepthStreamAsync(string[] symbols, Action<BinanceStreamDepth> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLowerInvariant() + DepthStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => Uri.EscapeDataString(a.ToLowerInvariant()) + DepthStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -191,7 +191,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToAggregatedTradesStreamAsync(string[] symbols, Action<BinanceStreamAggregatedTrade> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLowerInvariant() + AggregatedTradesStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => Uri.EscapeDataString(a.ToLowerInvariant()) + AggregatedTradesStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -225,7 +225,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToTradesStreamAsync(string[] symbols, Action<BinanceStreamTrade> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLowerInvariant() + TradesStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => Uri.EscapeDataString(a.ToLowerInvariant()) + TradesStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -245,7 +245,7 @@ namespace Binance.Net
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToSymbolTickerAsync(string symbol, Action<BinanceStreamTick> onMessage)
         {
             symbol = symbol.ToLowerInvariant();
-            return await Subscribe(baseWebsocketAddress + symbol + SymbolTickerStreamEndpoint, onMessage).ConfigureAwait(false);
+            return await Subscribe(baseWebsocketAddress + Uri.EscapeDataString(symbol) + SymbolTickerStreamEndpoint, onMessage).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -300,7 +300,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToPartialBookDepthStreamAsync(string[] symbols, int levels, Action<BinanceStreamOrderBook> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLowerInvariant() + PartialBookDepthStreamEndpoint + levels).ToArray();
+            symbols = symbols.Select(a => Uri.EscapeDataString(a.ToLowerInvariant()) + PartialBookDepthStreamEndpoint + levels).ToArray();
             var socketResult = await CreateSocket(baseWebsocketCombinedAddress + "stream?streams=" + String.Join("/", symbols)).ConfigureAwait(false);
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
@@ -567,14 +567,29 @@ namespace Binance.Net
                         if (disposed || !con.TryReconnect)
                             return;
                     }
+                    bool connected = false;
                     try
                     {
-                        if (con.Socket.Connect().Result && !disposed)
-                            log.Write(LogVerbosity.Info, "Reconnected");
+                        connected = con.Socket.Connect().Result;
                     }
                     catch (Exception ex)
                     {
-                        log.Write(LogVerbosity.Debug, "Reconnect attempt failed: " + ex.Message);
+                        lock (sockets)
+                        {
+                            if (!disposed)
+                                log.Write(LogVerbosity.Debug, "Reconnect attempt failed: " + ex.Message);
+                        }
+                    }
+                    bool shouldDispose;
+                    lock (sockets)
+                    {
+                        shouldDispose = disposed || !con.TryReconnect;
+                        if (!shouldDispose && connected)
+                            log.Write(LogVerbosity.Info, "Reconnected");
+                    }
+                    if (connected && shouldDispose)
+                    {
+                        try { con.Socket.Dispose(); } catch { }
                     }
                 });
             }

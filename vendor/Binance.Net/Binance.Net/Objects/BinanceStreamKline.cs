@@ -1,4 +1,4 @@
-﻿using Binance.Net.Converters;
+using Binance.Net.Converters;
 using Newtonsoft.Json;
 using System;
 using CryptoExchange.Net.Converters;
@@ -31,12 +31,12 @@ namespace Binance.Net.Objects
         /// The open time of this candlestick
         /// </summary>
         [JsonProperty("t"), JsonConverter(typeof(TimestampConverter))]
-        public DateTime OpenTime { get; set; }
+        public DateTime? OpenTime { get; set; }
         /// <summary>
         /// The close time of this candlestick
         /// </summary>
         [JsonProperty("T"), JsonConverter(typeof(TimestampConverter))]
-        public DateTime CloseTime { get; set; }
+        public DateTime? CloseTime { get; set; }
         /// <summary>
         /// The symbol this candlestick is for
         /// </summary>
@@ -46,67 +46,67 @@ namespace Binance.Net.Objects
         /// The interval of this candlestick
         /// </summary>
         [JsonProperty("i"), JsonConverter(typeof(KlineIntervalConverter))]
-        public KlineInterval Interval { get; set; }
+        public KlineInterval? Interval { get; set; }
         /// <summary>
         /// The first trade id in this candlestick
         /// </summary>
         [JsonProperty("f")]
-        public long FirstTrade { get; set; }
+        public long? FirstTrade { get; set; }
         /// <summary>
         /// The last trade id in this candlestick
         /// </summary>
         [JsonProperty("L")]
-        public long LastTrade { get; set; }
+        public long? LastTrade { get; set; }
         /// <summary>
         /// The open price of this candlestick
         /// </summary>
         [JsonProperty("o")]
-        public decimal Open { get; set; }
+        public decimal? Open { get; set; }
         /// <summary>
         /// The close price of this candlestick
         /// </summary>
         [JsonProperty("c")]
-        public decimal Close { get; set; }
+        public decimal? Close { get; set; }
         /// <summary>
         /// The higest price of this candlestick
         /// </summary>
         [JsonProperty("h")]
-        public decimal High { get; set; }
+        public decimal? High { get; set; }
         /// <summary>
         /// The lowest price of this candlestick
         /// </summary>
         [JsonProperty("l")]
-        public decimal Low { get; set; }
+        public decimal? Low { get; set; }
         /// <summary>
         /// The volume traded during this candlestick
         /// </summary>
         [JsonProperty("v")]
-        public decimal Volume { get; set; }
+        public decimal? Volume { get; set; }
         /// <summary>
         /// The amount of trades in this candlestick
         /// </summary>
         [JsonProperty("n")]
-        public int TradeCount { get; set; }
+        public int? TradeCount { get; set; }
         /// <summary>
         /// Boolean indicating whether this candlestick is closed
         /// </summary>
         [JsonProperty("x")]
-        public bool Final { get; set; }
+        public bool? Final { get; set; }
         /// <summary>
         /// The quote volume
         /// </summary>
         [JsonProperty("q")]
-        public decimal QuoteAssetVolume { get; set; }
+        public decimal? QuoteAssetVolume { get; set; }
         /// <summary>
         /// The volume of active buy
         /// </summary>
         [JsonProperty("V")]
-        public decimal TakerBuyBaseAssetVolume { get; set; }
+        public decimal? TakerBuyBaseAssetVolume { get; set; }
         /// <summary>
         /// The quote volume of active buy
         /// </summary>
         [JsonProperty("Q")]
-        public decimal TakerBuyQuoteAssetVolume { get; set; }
+        public decimal? TakerBuyQuoteAssetVolume { get; set; }
 
         /// <summary>
         /// Casts this object to a <see cref="BinanceKline"/> object
@@ -116,17 +116,17 @@ namespace Binance.Net.Objects
         {
             return new BinanceKline()
             {
-                Open = Open,
-                Close = Close,
-                Volume = Volume,
-                CloseTime = CloseTime,
-                High = High,
-                Low = Low,
-                OpenTime = OpenTime,
-                QuoteAssetVolume = QuoteAssetVolume,
-                TakerBuyBaseAssetVolume = TakerBuyBaseAssetVolume,
-                TakerBuyQuoteAssetVolume = TakerBuyQuoteAssetVolume,
-                TradeCount = TradeCount
+                Open = Open ?? 0m,
+                Close = Close ?? 0m,
+                Volume = Volume ?? 0m,
+                CloseTime = CloseTime ?? default(DateTime),
+                High = High ?? 0m,
+                Low = Low ?? 0m,
+                OpenTime = OpenTime ?? default(DateTime),
+                QuoteAssetVolume = QuoteAssetVolume ?? 0m,
+                TakerBuyBaseAssetVolume = TakerBuyBaseAssetVolume ?? 0m,
+                TakerBuyQuoteAssetVolume = TakerBuyQuoteAssetVolume ?? 0m,
+                TradeCount = TradeCount ?? 0
             };
         }
     }

@@ -87,6 +87,10 @@ namespace CryptoRtdXll
             log.Info("ServerStart begin");
             try
             {
+                if (_timer != null || _binanceAdapter != null || _futuresAdapter != null || _coinbaseAdapter != null)
+                {
+                    try { ServerTerminate(); } catch (Exception ex) { log.Warn(ex, "Previous server cleanup failed"); }
+                }
                 _stopping = false;
                 lock (_topicsLock)
                 {
@@ -204,9 +208,17 @@ namespace CryptoRtdXll
         }
 
         private static readonly Regex BinanceSymbolRegex =
-            new Regex("^[A-Z0-9][A-Z0-9._-]{0,29}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+            new Regex("^[\\p{L}\\p{N}]+(?:_[\\p{L}\\p{N}]+)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex CoinbaseProductRegex =
             new Regex("^[A-Z0-9]{1,15}-[A-Z0-9]{1,15}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex IntegerTokenRegex =
+            new Regex("^[+-]?\\d+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static bool IsValidBinanceSymbol(string instrument)
+        {
+            if (string.IsNullOrEmpty(instrument) || instrument.Length > 30) return false;
+            return BinanceSymbolRegex.IsMatch(instrument);
+        }
 
         private static bool TryParseStrictInt(string raw, out int value)
         {
@@ -223,6 +235,46 @@ namespace CryptoRtdXll
         private static string UnsupportedFieldError(string field)
         {
             return "ERROR: Unsupported field: " + RtdLog.SanitizeOneLine(field ?? string.Empty, 40);
+        }
+
+        private void ReleaseTopic(int topicId)
+        {
+            SubscriptionRoute route;
+            lock (_topicsLock)
+            {
+                _topics.Remove(topicId);
+                _routes.TryGetValue(topicId, out route);
+                _routes.Remove(topicId);
+            }
+            lock (_subMgr)
+            {
+                _subMgr.Unsubscribe(topicId);
+            }
+            if (route != null && !route.IsClock)
+            {
+                try
+                {
+                    if (route.Origin == CoinbaseAdapter.COINBASE)
+                    {
+                        if (_coinbaseAdapter != null)
+                            _coinbaseAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.Num);
+                    }
+                    else if (BinanceFuturesAdapter.IsFuturesOrigin(route.Origin))
+                    {
+                        if (_futuresAdapter != null)
+                            _futuresAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.HasNum ? route.Num : -1);
+                    }
+                    else if (_binanceAdapter != null)
+                    {
+                        _binanceAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.Num);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RtdLog.For("Rtd").Warn(ex, "Adapter unsubscribe failed topic={0} origin={1} instrument={2} field={3}",
+                        topicId, route.Origin, route.Instrument, route.Field);
+                }
+            }
         }
 
         private void TrackTopic(ExcelRtdServer.Topic topic, SubscriptionRoute route)
@@ -282,12 +334,18 @@ namespace CryptoRtdXll
                 if (topicInfo == null || topicInfo.Count == 0)
                     return ShortError("missing topic");
 
+                // Reusing a TopicId without DisconnectData must release the previous
+                // route/subscription (server + adapter refcount) before validating anew.
+                ReleaseTopic(topic.TopicId);
+
                 string origin = CanonicalOrigin(Upper(topicInfo, 0));
                 if (origin.Length == 0)
                     return ShortError("missing origin");
 
                 if (origin == CLOCK)
                 {
+                    if (topicInfo.Count != 1)
+                        return ShortError("Expected: CLOCK");
                     TrackTopic(topic, SubscriptionRoute.ForClock());
                     lock (_subMgr) { _subMgr.Subscribe(topic.TopicId, CLOCK); }
                     return DateTime.Now;
@@ -332,7 +390,7 @@ namespace CryptoRtdXll
                 }
                 else
                 {
-                    if (!BinanceSymbolRegex.IsMatch(instrument))
+                    if (!IsValidBinanceSymbol(instrument))
                         return ShortError("Invalid instrument");
                 }
 
@@ -343,7 +401,7 @@ namespace CryptoRtdXll
                 if (origin == BinanceAdapter.BINANCE_HISTORY)
                 {
                     field = RtdFields.PRICE;
-                    limit = 100;
+                    limit = 1;
                     if (topicInfo.Count == 3)
                     {
                         string arg2 = Upper(topicInfo, 2);
@@ -351,6 +409,10 @@ namespace CryptoRtdXll
                         if (TryParseStrictInt(arg2, out parsed))
                         {
                             limit = parsed;
+                        }
+                        else if (IntegerTokenRegex.IsMatch(arg2))
+                        {
+                            return ShortError("Invalid limit (expected 1)");
                         }
                         else
                         {
@@ -363,14 +425,16 @@ namespace CryptoRtdXll
                         string limitRaw = Upper(topicInfo, 3);
                         int parsed;
                         if (!TryParseStrictInt(limitRaw, out parsed))
-                            return ShortError("Invalid limit");
+                            return ShortError("Invalid limit (expected 1)");
                         limit = parsed;
                     }
                     if (!BinanceAdapter.IsValidHistoryField(field))
                         return UnsupportedFieldError(field);
-                    if (limit < 1 || limit > 500)
-                        return ShortError("Invalid limit (expected 1..500)");
-                    num = limit;
+                    if (limit < 1)
+                        return ShortError("Invalid limit (expected 1)");
+                    if (limit > 1)
+                        return ShortError("use CRYPTORTD_HISTORY UDF for limit > 1");
+                    num = 1;
                 }
                 else if (IsCandleOrigin(origin))
                 {
@@ -448,8 +512,7 @@ namespace CryptoRtdXll
                     catch (Exception ex)
                     {
                         RtdLog.For("Rtd").Error(ex, "Coinbase subscribe failed instrument={0} field={1}", instrument, field);
-                        lock (_subMgr) { _subMgr.Unsubscribe(topic.TopicId); }
-                        UntrackTopic(topic.TopicId);
+                        ReleaseTopic(topic.TopicId);
                         return ShortError("subscribe failed");
                     }
                 }
@@ -472,8 +535,7 @@ namespace CryptoRtdXll
                     catch (Exception ex)
                     {
                         RtdLog.For("Rtd").Error(ex, "Futures subscribe failed origin={0} instrument={1} field={2}", origin, instrument, field);
-                        lock (_subMgr) { _subMgr.Unsubscribe(topic.TopicId); }
-                        UntrackTopic(topic.TopicId);
+                        ReleaseTopic(topic.TopicId);
                         return ShortError("subscribe failed");
                     }
                 }
@@ -497,8 +559,7 @@ namespace CryptoRtdXll
                     catch (Exception ex)
                     {
                         RtdLog.For("Rtd").Error(ex, "Binance subscribe failed origin={0} instrument={1} field={2}", origin, instrument, field);
-                        lock (_subMgr) { _subMgr.Unsubscribe(topic.TopicId); }
-                        UntrackTopic(topic.TopicId);
+                        ReleaseTopic(topic.TopicId);
                         return ShortError("subscribe failed");
                     }
                 }
@@ -515,42 +576,7 @@ namespace CryptoRtdXll
         {
             if (topic == null) return;
             int topicId = topic.TopicId;
-            SubscriptionRoute route;
-            lock (_topicsLock)
-            {
-                _topics.Remove(topicId);
-                _routes.TryGetValue(topicId, out route);
-                _routes.Remove(topicId);
-            }
-            lock (_subMgr)
-            {
-                _subMgr.Unsubscribe(topicId);
-            }
-            if (route != null && !route.IsClock)
-            {
-                try
-                {
-                    if (route.Origin == CoinbaseAdapter.COINBASE)
-                    {
-                        if (_coinbaseAdapter != null)
-                            _coinbaseAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.Num);
-                    }
-                    else if (BinanceFuturesAdapter.IsFuturesOrigin(route.Origin))
-                    {
-                        if (_futuresAdapter != null)
-                            _futuresAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.HasNum ? route.Num : -1);
-                    }
-                    else if (_binanceAdapter != null)
-                    {
-                        _binanceAdapter.Unsubscribe(route.Origin, route.Instrument, route.Field, route.Num);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    RtdLog.For("Rtd").Warn(ex, "Adapter unsubscribe failed topic={0} origin={1} instrument={2} field={3}",
-                        topicId, route.Origin, route.Instrument, route.Field);
-                }
-            }
+            ReleaseTopic(topicId);
             RtdLog.For("Rtd").Info("DisconnectData topic={0}", topicId);
         }
 
