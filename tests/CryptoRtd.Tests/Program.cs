@@ -1,0 +1,71 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using CryptoRtdXll;
+
+namespace CryptoRtd.Tests
+{
+    public static partial class Program
+    {
+        public static int Main(string[] args)
+        {
+            bool live = args.Any(a => string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase));
+            bool offline = args.Any(a => string.Equals(a, "--offline", StringComparison.OrdinalIgnoreCase)) || !live;
+            _baseDir = Path.Combine(Path.GetTempPath(), "CryptoRtdTests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(_baseDir);
+            Console.WriteLine("Test work dir: " + _baseDir);
+
+            // Isolated default config for all tests (never touch user's %LOCALAPPDATA%\CryptoRtd).
+            string mainConfig = InitialConfigPath();
+            string mainLogDir = Path.Combine(_baseDir, "main-logs");
+            WriteConfig(mainConfig, ConfigJson(mainLogDir, "Info", null, null, 7));
+            ApplyRtdLogConfig(mainConfig);
+            SetAdapterConfig(mainConfig);
+
+            try
+            {
+                if (offline)
+                {
+                    TestConfigParsing();
+                    ApplyRtdLogConfig(mainConfig);
+                    SetAdapterConfig(mainConfig);
+                    TestRtdLogConfigAndReinit();
+                    ApplyRtdLogConfig(mainConfig);
+                    SetAdapterConfig(mainConfig);
+                    TestUdfAttributesAndTable();
+                    TestUdfContentionAndCache();
+                    TestCultureAndSubscriptionManager();
+                    TestFuturesHandlers();
+                    TestSpotHandlersAndPartialPayloads();
+                    TestCoinbaseHandlersAndErrors();
+                    TestServerValidationAndReuse();
+                    TestHistoryScalarDecode();
+                    TestDriftPeriodicAndError();
+                    TestSpotDedupAndNonexistentSymbol();
+                    TestBaseSocketDisposeNonBlocking();
+                    TestWebSocketAndVendorDispose();
+                }
+                if (live)
+                {
+                    TestLiveNetwork();
+                }
+            }
+            catch (Exception ex)
+            {
+                _failures++;
+                Console.WriteLine("FAIL unhandled test exception: " + ex);
+            }
+            finally
+            {
+                try { RtdLog.Shutdown(); } catch { }
+            }
+
+            Console.WriteLine("SUMMARY PASS=" + _passes + " FAIL=" + _failures + " SKIP=" + _skips);
+            try { Directory.Delete(_baseDir, true); } catch { }
+            return _failures == 0 ? 0 : 1;
+        }
+    }
+}

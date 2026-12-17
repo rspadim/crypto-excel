@@ -4,7 +4,7 @@
 [![Deploy Pages](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml/badge.svg)](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Add-in Excel em **um único `.xll`** (Excel-DNA) que expõe cotações da **Binance** (spot e futuros) e **Coinbase** em tempo real via WebSocket usando a função `RTD()` do Excel — sem instalar servidor, sem registrar COM manualmente e sem DLLs soltas.
+Add-in Excel em **um único `.xll`** (Excel-DNA) que expõe cotações da **Binance** (spot e futuros) e **Coinbase** em tempo real via WebSocket usando a função `RTD()` do Excel, além de UDFs para histórico de trades em tabela — sem instalar servidor, sem registrar COM manualmente e sem DLLs soltas.
 
 Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções e empacotamento XLL.
 
@@ -29,7 +29,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador veri
 
 1. Baixe e execute `CryptoRtdSetup.exe`.
 2. O instalador é **por usuário** (não pede admin), verifica o .NET Framework 4.8, copia o XLL compatível com o seu Office para `%LOCALAPPDATA%\CryptoRtd` e registra o add-in para carregar automaticamente no Excel.
-3. Ao final, marque a opção para abrir `CryptoRtd-Sample.xlsx` (abas Binance Spot, Coinbase e Binance Futures) e ver os valores ao vivo.
+3. Ao final, marque a opção para abrir `CryptoRtd-Sample.xlsx` (abas **`Binance RTD`**, **`Coinbase RTD`**, **`Binance Futures RTD`** e **`Historico UDF`**) e ver os valores ao vivo.
 
 Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`):
 
@@ -37,11 +37,13 @@ Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`)
 CryptoRtdSetup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
-Para instalar em outro diretório privado do usuário: `... /DIR="%LOCALAPPDATA%\CryptoRtd"`.
+Para instalar em outro diretório privado do usuário, por exemplo: `... /DIR="%LOCALAPPDATA%\CryptoRtdDev"`.
+
+Atualizações de versões antigas (v1.1.x instaladas em `C:\CryptoRtd`) passam a usar `%LOCALAPPDATA%\CryptoRtd` (`UsePreviousAppDir=no`); o instalador remove o auto-load antigo e tenta limpar os arquivos conhecidos da pasta compartilhada legada `C:\CryptoRtd` (sem tocar em outros arquivos). O `config.json` do usuário nunca é sobrescrito — apenas `config.example.json` é instalado.
 
 O instalador/desinstalador grava logs em `%TEMP%\Setup Log*.txt` e `%TEMP%\Uninstall Log*.txt` (`SetupLogging=yes`/`UninstallLogging=yes`); também é possível usar `/LOG="%TEMP%\CryptoRtdSetup.log"`.
 
-Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho *Uninstall CryptoRtd* no Menu Iniciar. O desinstalador remove o auto-load, o ProgId `crypto` e os CLSIDs em `HKCU`/`HKCU64`, em `HKEY_USERS\<SID>_Classes` e em `HKLM\Software\Classes` (quando acessível), sem tocar em NATSExcel/RedisExcel/CcxtExcel.
+Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho **CryptoRtd** (comentário “Uninstall CryptoRtd”) na pasta `CryptoRtd` do Menu Iniciar. O desinstalador remove o auto-load, o ProgId `crypto` (somente quando aponta para os CLSIDs do CryptoRtd) e os CLSIDs em `HKCU`/`HKCU64`, em `HKEY_USERS\<SID>_Classes` e em `HKLM\Software\Classes` (quando acessível), sem tocar em NATSExcel/RedisExcel/CcxtExcel.
 
 Para verificar o download:
 
@@ -55,7 +57,45 @@ Get-FileHash .\CryptoRtdSetup-1.2.0.exe -Algorithm SHA256
 1. Baixe `CryptoRtdXll64-packed.xll` (Excel 64 bits) ou `CryptoRtdXll-packed.xll` (Excel 32 bits).
 2. No Excel: **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir → Procurar...** e selecione o `.xll` (ou abra o `.xll` com duplo clique).
 
-## Fórmulas
+## Configuração (`config.json`, sem variáveis de ambiente)
+
+Todo o comportamento de runtime é configurado por um arquivo JSON. Ordem de resolução:
+
+1. `config.json` **ao lado do XLL carregado** (se existir) — útil para instalações portáteis/testes isolados;
+2. `%LOCALAPPDATA%\CryptoRtd\config.json`.
+
+Se nenhum existir, os defaults embutidos são usados (o add-in não cria o arquivo automaticamente). Use [`config.example.json`](config.example.json) como base:
+
+```json
+{
+  "log": {
+    "level": "Info",
+    "levels": { "Rtd": "Debug", "WebSocket": "Trace", "BinanceNet": "Warn" },
+    "directory": "C:\\caminho\\logs",
+    "nlogConfig": "C:\\caminho\\NLog.config"
+  },
+  "binance": { "apiKey": "", "secret": "" },
+  "historyRefreshSec": 10
+}
+```
+
+| Chave | Default | Descrição |
+| --- | --- | --- |
+| `log.level` | `Info` | Nível global: `Trace`, `Debug`, `Info`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`/`All`, `Information`, `Warning`, `Critical`, `None`/`Disabled` e `0`–`6`. Inválido → aviso + `Info`. |
+| `log.levels` | `{}` | Objeto `{"Logger":"Nivel"}`; nomes relativos a `CryptoRtd.` (`Rtd`, `WebSocket`, `BinanceNet`, `Startup`, etc.) ou `CryptoRtd.*`; aceita curingas (`Rtd*`, `*`). **O padrão mais específico vence o curinga** (ex.: `{"*":"Off","Rtd":"Trace"}` mantém `Rtd`), case-insensitive; duplicatas/desconhecidos geram aviso. |
+| `log.directory` | `%LOCALAPPDATA%\CryptoRtd\logs` | Diretório alternativo do log. Inválido/sem escrita → aviso + fallback (`%LOCALAPPDATA%\CryptoRtd\logs`, depois `%TEMP%\CryptoRtd\logs`). |
+| `log.nlogConfig` | vazio | Caminho de um `NLog.config` XML padrão. Validado estritamente: XML inválido, arquivo ausente, caminho inválido, sem regras/targets ou **sem `FileTarget`** → aviso + fallback embutido. Quando válido, `${var:logDir}` aponta para o diretório de log e `LogFile` reflete o `FileTarget` customizado. Trate o XML como configuração confiável do usuário. |
+| `binance.apiKey` / `binance.secret` | vazios | Credenciais opcionais da Binance (dados públicos não exigem). Se apenas uma for preenchida → aviso e credenciais desabilitadas. |
+| `historyRefreshSec` | `10` | Cooldown (segundos, inteiro `1..3600`) de atualização real da UDF volátil `CRYPTORTD_HISTORY_VOLATILE`. Valores inválidos → aviso + `10`. |
+
+Validação: JSON ausente usa defaults; JSON inválido (sintaxe, chave duplicada, raiz não-objeto), tipos errados, chaves desconhecidas e valores fora da faixa geram avisos no log (logger `CryptoRtd.Config`, sempre gravados mesmo com nível `Off`/`Error`, além de fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o add-in. **Não há variáveis de ambiente de configuração**; apenas variáveis de sistema do Windows (`LOCALAPPDATA`, `TEMP`) são usadas para caminhos padrão e expansão opcional em `log.directory`/`log.nlogConfig`.
+
+Os logs ficam em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (configurável por `log.directory`):
+
+- **Rotação e disco:** arquivo diário e a cada **10 MB**; os anteriores vão para `archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (~110 MB). **Dados de mercado contínuos nunca são gravados em `Info`**: há algumas linhas por assinatura (`ConnectData`/`DisconnectData`, primeira conexão, `First value path=...`) e avisos/erros, nenhum log por tick. Múltiplos Excel compartilham o arquivo com segurança (`concurrentWrites` e `pid=` em cada linha). Mensagens do Binance.Net/CryptoExchange.Net preservam o nível original (`Warn`/`Error`/`Debug`).
+- `AutoClose` faz flush/shutdown do NLog; `ServerTerminate` também faz flush. `RtdLog.Shutdown()` permite reconfigurar/reinicializar os logs no mesmo processo.
+
+## Fórmulas RTD
 
 ```excel
 =RTD("crypto",,"BINANCE","BTCUSDT","BID")
@@ -73,54 +113,82 @@ Get-FileHash .\CryptoRtdSetup-1.2.0.exe -Algorithm SHA256
 
 | Origem | Sintaxe | Campos |
 | --- | --- | --- |
-| `BINANCE` | `=RTD("crypto",,"BINANCE",simbolo,campo)` | Ticker: `SYMBOL`, `BID`, `ASK`, `SPREAD`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `PRICE`, `LAST_SIZE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `FIRST_ID`, `LAST_ID`, `OPEN_TIME`, `CLOSE_TIME`, `CLOSE`, `VWAP`, `PRICE_CHANGE`, `PRICE%`, `TRADES`; `DRIFT` (segundos, número) |
+| `BINANCE` | `=RTD("crypto",,"BINANCE",simbolo,campo)` | Ticker: `SYMBOL`, `BID`, `ASK`, `SPREAD`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `PRICE`, `LAST_SIZE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `FIRST_ID`, `LAST_ID`, `OPEN_TIME`, `CLOSE_TIME`, `CLOSE`, `VWAP`, `PRICE_CHANGE`, `PRICE%`, `TRADES`; `DRIFT` (segundos, número, atualizado periodicamente a cada ~30 s; erro não é cacheado permanentemente) |
 | `BINANCE_DEPTH` | `=RTD("crypto",,"BINANCE_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` obrigatório, 0 a 9) |
 | `BINANCE_CANDLE` | `=RTD("crypto",,"BINANCE_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME`, `SYMBOL`, `FIRST_ID`, `LAST_ID` |
 | `BINANCE_TRADE` | `=RTD("crypto",,"BINANCE_TRADE",simbolo,campo)` | `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `IGNORE` |
-| `COINBASE` (alias `GDAX`) | `=RTD("crypto",,"COINBASE",simbolo,campo)` | `BID`, `ASK`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `LAST_SIZE`, `SIDE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `VOL_30D`, `TRADE_ID`, `TIME`, `SYMBOL` (símbolo `BASE-QUOTE`, ex. `BTC-USD`; aliases `PRICE`/`LAST_PRICE`→`LAST`, `OPEN_24H`→`OPEN`, etc.) |
+| `COINBASE` (alias `GDAX`) | `=RTD("crypto",,"COINBASE",simbolo,campo)` | `BID`, `ASK`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `LAST_SIZE`, `SIDE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `VOL_30D`, `TRADE_ID`, `TIME`, `SYMBOL` (símbolo `BASE-QUOTE`, ex. `BTC-USD`; aliases `PRICE`/`LAST_PRICE`→`LAST`, `LAST_SIDE`→`SIDE`, `OPEN_24H`→`OPEN`, etc.) |
 | `BINANCE_FUTURES` | `=RTD("crypto",,"BINANCE_FUTURES",simbolo,campo)` | Ticker: `SYMBOL`, `LAST`, `LAST_SIZE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `VWAP`, `PRICE_CHANGE`, `PRICE%`, `TRADES`, `FIRST_ID`, `LAST_ID`, `OPEN_TIME`, `CLOSE_TIME`; bookTicker (tempo real): `BID`, `ASK`, `BID_SIZE`, `ASK_SIZE`, `SPREAD`; mark price: `MARK_PRICE`, `INDEX_PRICE`, `FUNDING_RATE`, `NEXT_FUNDING_TIME`, `SETTLE_PRICE` |
 | `BINANCE_FUTURES_DEPTH` | `=RTD("crypto",,"BINANCE_FUTURES_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` 0–9) |
 | `BINANCE_FUTURES_CANDLE` | `=RTD("crypto",,"BINANCE_FUTURES_CANDLE",simbolo,intervalo,campo)` | mesmos campos de candle acima |
 | `BINANCE_FUTURES_TRADE` | `=RTD("crypto",,"BINANCE_FUTURES_TRADE",simbolo,campo)` | `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `EVENT_TIME` |
-| `CLOCK` | `=RTD("crypto",,"CLOCK")` | relógio interno atualizado junto com os dados |
+| `CLOCK` | `=RTD("crypto",,"CLOCK")` | relógio interno atualizado junto com os dados (não aceita argumentos extras) |
 
 `intervalo` para candles: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d, `12`=3d, `13`=1w, `14`=1M. A sintaxe documentada é `(origem, simbolo, intervalo, campo)`; a ordem legada `(origem, simbolo, campo, intervalo)` também é aceita quando o último argumento é um intervalo válido.
 
 Observações:
 
 - O campo `crypto` é o ProgId registrado automaticamente pelo XLL ao carregar no Excel (via `HKCU`), sem admin. Use um único caminho/versão do XLL por bitness na máquina: o último XLL carregado sobrescreve o caminho do `InprocServer32` até o desinstalador rodar (feche o Excel antes de desinstalar).
-- `COINBASE` usa o feed público `wss://ws-feed.exchange.coinbase.com` (`GDAX` é aceito como alias legado).
+- `COINBASE` usa o feed público `wss://ws-feed.exchange.coinbase.com` (`GDAX` é aceito como alias legado). Erros do servidor são casados por `product_id` exato (sem invalidar produtos parecidos) e erros genéricos de subscribe são sinalizados.
 - Futuros: `BINANCE_FUTURES*` usa USDⓈ-M (`fstream.binance.com`); `BINANCE_FUTURES_COIN*` cobre COIN-M (`dstream.binance.com`). Os aliases `BINANCE_FUTURES_USDM*` e `BINANCE_FUTURES_COINM*` valem para a origem base e também para os sufixos `_DEPTH`, `_CANDLE` e `_TRADE` (ex.: `BINANCE_FUTURES_USDM_DEPTH` → `BINANCE_FUTURES_DEPTH`).
-- Símbolos são normalizados com `Trim()` + maiúsculas: Binance aceita `[A-Z0-9._-]` (ex. `BTCUSDT`, `BTCUSD_PERP`) e Coinbase exige `BASE-QUOTE` (ex. `BTC-USD`). Sintaxe CCXT (`BTC/USDT`) não é suportada e retorna `ERROR`.
-- Valores ausentes/inválidos de futuros não são publicados como `0`/`false`/`1970`; a célula permanece `<?>` até chegar um valor válido (ou `ERROR: subscribe failed` se a assinatura falhar).
-- Campos não implementados, intervalos fora de `0..14`, `depth` fora de `0..9`, argumentos extras ou símbolos inválidos retornam uma mensagem curta `ERROR: ...` e **não** abrem stream. `<!>` é usado internamente como fallback de campo não suportado.
-- Entrada `2026/12/16`: `BID`/`ASK`/`BID_SIZE`/`ASK_SIZE`/`SPREAD` de futuros vêm do stream `@bookTicker` (rota `/public/ws/` em USD-M e `dstream.binance.com/ws/` em COIN-M); `SETTLE_PRICE` lê `P` (estimated settle price); timestamps de Coinbase/24H são convertidos para hora local como os da Binance; `CLOSE` do ticker spot é o fechamento anterior (`PrevDayClosePrice`), igual ao `BINANCE_24H`; `INTERVAL` de candle é a string canônica (`1m`...`1M`).
-- Legado: `BINANCE_24H` faz uma consulta REST por instrumento (com cache por instrumento e tratamento de erro padronizado; não atualiza continuamente). `BINANCE_HISTORY` aceita `(origem, símbolo, [campo], [limite 1..500])`; os campos válidos são `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `IS_BEST_MATCH`, `BUYER_IS_MAKER` e `TRADES` (o campo é validado para compatibilidade; o retorno é a tabela JSON completa com todas as colunas). Resultados são cacheados por instrumento+limite e erros retornam `ERROR: ...` truncado.
+- Símbolos são normalizados com `Trim()` + maiúsculas. Binance aceita letras/números Unicode (`\p{L}\p{N}`) com no máximo um `_` interno (ex.: `BTCUSDT`, `BTCUSD_PERP`, `币安人生USDT`), rejeitando `/`, espaço, `.`, `-`, `#`, `?`, controles e >30 chars; Coinbase exige `BASE-QUOTE` (`[A-Z0-9]{1,15}-[A-Z0-9]{1,15}`, ex. `BTC-USD`). Sintaxe CCXT (`BTC/USDT`) não é suportada e retorna `ERROR`.
+- Símbolos sintaticamente válidos mas inexistentes são detectados por uma verificação assíncrona leve (`ticker/price` da Binance; rede indisponível não gera falso positivo) e retornam `ERROR: subscribe failed` com WARN, sem abrir WebSocket; `BINANCE_24H`/`BINANCE_HISTORY` retornam `ERROR: 24h/history request failed` e Coinbase `ERROR: subscribe failed`.
+- Payloads parciais/inválidos (spot e futuros) não publicam `0`/`false`/`1970`/`DateTime.MinValue`/`1m` falsos: o campo permanece `<?>` até chegar valor válido. Valores ausentes/inválidos de futuros (`r=""`, `T=0`, tokens ausentes) seguem a mesma regra.
+- Campos não implementados, intervalos fora de `0..14`, `depth` fora de `0..9`, argumentos extras, origem inválida ou limite inválido retornam uma mensagem curta `ERROR: ...` e **não** abrem stream. `<!>` é o fallback interno de campo não suportado. `CLOCK` aceita somente `=RTD("crypto",,"CLOCK")`.
+- Entrada `2026/12/16`: `BID`/`ASK`/`BID_SIZE`/`ASK_SIZE`/`SPREAD` de futuros vêm do stream `@bookTicker` (rota `/public/ws/` em USD-M e `dstream.binance.com/ws/` em COIN-M); `SETTLE_PRICE` lê `P` (estimated settle price); timestamps de Coinbase/24H são convertidos para hora local como os da Binance; `CLOSE` do ticker spot é o fechamento anterior (`PrevDayClosePrice`), igual ao `BINANCE_24H`; `INTERVAL` de candle é a string canônica (`1m`...`1M`); depth limpa níveis antigos quando o livro encolhe/vem vazio.
+- Legado: `BINANCE_24H` faz uma consulta REST por instrumento (com cache por instrumento e tratamento de erro padronizado; não atualiza continuamente). `BINANCE_HISTORY` aceita `(origem, símbolo, [campo], [limite])`, com campos `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `IS_BEST_MATCH` e `BUYER_IS_MAKER`; para evitar o limite de 255 caracteres de strings RTD do Excel, **somente `limite=1` é aceito** e o retorno é o valor escalar do campo escolhido no trade mais recente (`limite > 1` retorna `ERROR: use CRYPTORTD_HISTORY UDF for limit > 1`). Para tabelas históricas use as UDFs abaixo.
 
-## Logs e diagnóstico
+## Histórico em tabela — UDFs `CRYPTORTD_HISTORY` e `CRYPTORTD_HISTORY_VOLATILE`
 
-O XLL grava um log de diagnóstico com NLog em:
+O Excel limita strings retornadas por RTD a 255 caracteres (por isso `BINANCE_HISTORY` via RTD é apenas escalar com limite 1). Para dados tabulares históricos, o CryptoRtd oferece duas UDFs públicas registradas na categoria **CryptoRtd**, que retornam uma matriz `object[,]` (sem o limite de 255 chars):
 
-```text
-%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log
+```excel
+=CRYPTORTD_HISTORY("BTCUSDT", 100)
+=CRYPTORTD_HISTORY_VOLATILE("BTCUSDT", 100)
 ```
 
-- **Rotação e disco:** arquivo diário e a cada **10 MB**; os anteriores vão para `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (limite de ~110 MB). **Dados de mercado contínuos nunca são gravados em `Info`**: há algumas linhas por assinatura (`ConnectData`/`DisconnectData`, primeira conexão, `First value path=...`) e avisos/erros, nenhum log por tick. Múltiplos Excel abertos compartilham o arquivo com segurança (`concurrentWrites` e `pid=` em cada linha). As mensagens do Binance.Net/CryptoExchange.Net preservam o nível original (`Warn`/`Error`/`Debug`).
-- **`CRYPTORTD_LOG_LEVEL`:** nível global (`Info` padrão; `Trace`, `Debug`, `Info`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`/`All`, `Information`, `Warning`, `Critical`, `None`/`Disabled` e `0`–`6`). Valor inválido gera aviso e usa `Info`.
-- **`CRYPTORTD_LOG_LEVELS`:** overrides por logger separados por `;` ou `,`, exemplo `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn;Startup=Off`. Nomes relativos a `CryptoRtd.`; aceita curingas (`Rtd*`, `*`). **O padrão mais específico vence o curinga** (ex.: `*=Off;Rtd=Trace` mantém `Rtd` em `Trace`), sem depender da ordem; nomes e níveis são case-insensitive; `Off` silencia.
-- **`CRYPTORTD_LOG_DIR`:** diretório alternativo do log (se não for gravável, tenta `%LOCALAPPDATA%\CryptoRtd\logs` e depois `%TEMP%\CryptoRtd\logs`).
-- **`CRYPTORTD_NLOG_CONFIG`:** caminho de um `NLog.config` XML padrão (também procurado automaticamente em `%LOCALAPPDATA%\CryptoRtd\NLog.config`). Quando presente e válido (com regras e targets), substitui a configuração embutida (targets, regras, rotação etc.); `${var:logDir}` aponta para o diretório de log. O XML externo é tratado como configuração confiável do usuário (pode carregar targets/extensões do NLog); não use caminhos graváveis por terceiros. O `LogFile` reportado no log do `AutoOpen` reflete o primeiro `FileTarget` encontrado no XML. Config inválida/sem targets/regras gera aviso (sempre registrado, mesmo com nível global `Off`/`Error`) e volta para a configuração embutida.
-- Avisos de configuração inválida também são gravados em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log` como fallback.
-- O log registra versão/bitness/caminho do XLL, `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, assinatura/desconexão (`ConnectData`/`DisconnectData`), conexões/reconexões/fechamentos e erros de WebSocket, falhas de subscribe, exceções não tratadas e `First value path=...` no primeiro valor de cada assinatura. `AutoClose` faz flush/shutdown do NLog para não perder linhas finais.
-- Para diagnosticar uma célula com `#N/A`, `N/A` ou `<?>`: reproduza o problema, feche o Excel e envie o `cryptortd.log` (e a pasta `archive`, se existir). Se o log não existir, o XLL não chegou a ser carregado pelo Excel (verifique Suplementos do Excel / bloqueio do arquivo / bitness 32 ou 64).
+- **`CRYPTORTD_HISTORY(instrument, [limit])`** — **não volátil** (`IsVolatile=false`): atualiza com **F9**, macro/`Application.Calculate`/`CalculateFullRebuild`, ou quando os argumentos mudam. Permite refresh explícito (usa apenas single-flight e micro-cache de ~1,5 s para várias células na mesma rajada, sem cooldown longo).
+- **`CRYPTORTD_HISTORY_VOLATILE(instrument, [limit])`** — **volátil** (`IsVolatile=true`): recalcula nos cálculos/F9 automáticos, porém com **contenção forte**: cache por `(instrument, limit)` + cooldown `historyRefreshSec` do `config.json` (default 10 s, faixa 1..3600), single-flight/deduplicação concorrente (várias células/chaves compartilham a mesma task), backoff de rate limit da Binance, timeout e erro cacheado curto. N recálculos dentro do cooldown retornam o cache sem nova requisição HTTP.
+- **Argumentos:** `instrument` Binance Spot (mesmas regras de símbolo/Unicode, trim+uppercase; inválido → `#VALUE!`); `limit` opcional inteiro `1..500` (default `100`; vazio/omitido = default; texto/negativo/zero/>500/não inteiro → `#VALUE!`). Erros de rede/API/limite retornam `#N/A` (curto, cacheado) e nunca derrubam o Excel.
+- **Retorno:** matriz com cabeçalho `SYMBOL | TRADE_ID | PRICE | QUANTITY | TRADE_TIME | IS_BEST_MATCH | BUYER_IS_MAKER` e uma linha por trade (até `limit`; a primeira linha é sempre o cabeçalho, inclusive com 0 trades). `TRADE_TIME` é `DateTime` local; preços/quantidades são `decimal`; flags são booleanas. Em Excel com arrays dinâmicos a fórmula derrama a tabela; em versões antigas selecione o intervalo (ex.: `B10:H20`) e confirme com Ctrl+Shift+Enter como fórmula matricial. A planilha de exemplo traz a aba **`Historico UDF`** com exemplos das duas UDFs.
+- **F9/macro:** F9 (ou `Application.CalculateFullRebuild`) atualiza `CRYPTORTD_HISTORY`; `CRYPTORTD_HISTORY_VOLATILE` atualiza nos recálculos respeitando `historyRefreshSec`. Exemplo curto de macro VBA:
+
+```vba
+Sub AtualizarHistorico()
+    Application.CalculateFullRebuild
+End Sub
+```
+
+- **Logs:** a UDF não grava `Info` por chamada/recálculo; apenas `Debug` para buscas reais e `Warn`/`Error` para falhas, sempre sanitizados. É thread-safe com RTD/timer e usa timeout de rede.
+
+## Logs e diagnóstico (resumo)
+
+- Arquivo padrão `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log`; diretório/rotação configuráveis por `config.json` (`log.directory` etc.); rotação diária/10 MB, retenção 10 dias/10 arquivos (~110 MB).
+- Níveis/overrides por `log.level` e `log.levels`; padrão específico vence curinga, case-insensitive, `Off` silencia.
+- XML NLog externo via `log.nlogConfig` deve conter um `FileTarget`; caso contrário há aviso e fallback embutido. O `LogFile` reportado no startup é o caminho do `FileTarget` customizado quando válido.
+- `AutoClose` faz flush/shutdown do NLog e `ServerTerminate` faz flush; `RtdLog.Shutdown()` permite reinit/reload no mesmo processo.
+- Para diagnóstico de célula com `#N/A`, `N/A`, `<?>` ou `ERROR:`: reproduza, feche o Excel e envie o `cryptortd.log` (e `archive`, se existir). Se o log não existir, o XLL não foi carregado pelo Excel.
+
+## Testes
+
+Testes persistentes ficam em [`tests/`](tests/README.md):
+
+```powershell
+# Offline determinísticos (config.json, UDFs, cultura, futuros, Coinbase, validação, shutdown, vendor)
+powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1
+
+# Offline + live opcional de rede Binance (SKIP se offline)
+powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1 -Live
+```
+
+O CI executa os testes offline no runner Windows após o build/verificação dos XLLs. Testes ao vivo de Excel COM (sample 4 abas, fórmulas RTD/UDF, fechamento rápido, concorrência) são opcionais e não fazem parte do CI obrigatório.
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
 
 - Empacotado como XLL Excel-DNA (DLLs gerenciadas dentro do próprio `.xll`, usando `Pack="true"`).
-- Removida a exigência de `BINANCE_API_KEY` / `BINANCE_SECRET` para dados públicos (credenciais continuam opcionais via variáveis de ambiente).
-- Corrigido o parse de `BINANCE_CANDLE`: aceita `(origin, instrument, interval, field)` conforme o README e também a ordem antiga `(origin, instrument, field, interval)`.
-- Corrigido o parse do 4º argumento (`TryParse` não zera mais o `depth` para 0 em argumentos não numéricos).
-- Projeto migrado para .NET Framework 4.8 com dependências vendorizadas (`Binance.Net` e `CryptoExchange.Net` dos forks do `mdvx`), com `packages.lock.json`/restore `--locked-mode` no CI e dependências fixadas.
+- Dados públicos sem exigência de credenciais; credenciais opcionais apenas em `config.json` (`binance.apiKey`/`secret`).
+- Parse de `BINANCE_CANDLE` aceita `(origin, instrument, interval, field)` e a ordem antiga `(origin, instrument, field, interval)`; 4º argumento numérico só em origens depth/candle; validação estrita de símbolos/intervalos/depth/limites/args.
+- Projeto .NET Framework 4.8 com dependências vendorizadas (`Binance.Net` e `CryptoExchange.Net` dos forks do `mdvx`), `packages.lock.json`/restore `--locked-mode` no CI e dependências fixadas.
 
 ## Build
 
@@ -144,8 +212,8 @@ Gera `installer\output\CryptoRtdSetup-1.2.0.exe`.
 
 ## CI/CD
 
-- `.github/workflows/build.yml`: valida a tag `vX.Y.Z` contra `<Version>` do `.csproj`, restaura com `--locked-mode`, compila o XLL em Windows, verifica PE (64/32 bits) e todos os recursos `packed:*` nos **dois** XLLs, verifica a versão do assembly e do instalador, gera `SHA256SUMS.txt`, publica um único artefato e, em tags `v*`, cria a GitHub Release com atestação de proveniência (build provenance), XLLs, instalador versionado + `CryptoRtdSetup.exe` (link estável), planilha de exemplo, README, LICENSE, `THIRD-PARTY-NOTICES.md` e `SHA256SUMS.txt`. As actions são fixadas por SHA e o Inno Setup é fixado na versão 6.7.1.
-- `.github/workflows/pages.yml`: build e deploy separados; o build só tem `contents: read` + `pages: read` e instala o MkDocs a partir de `requirements-pages.txt` com `--require-hashes`; apenas o deploy recebe `pages: write`/`id-token: write`.
+- `.github/workflows/build.yml`: valida a tag `vX.Y.Z` contra `<Version>` do `.csproj`, restaura com `--locked-mode`, compila o XLL em Windows, verifica PE (64/32 bits) e a **tabela de recursos PE** (`ASSEMBLY_LZMA`, `ASSEMBLY`, `DNA`) nos **dois** XLLs via `.github/scripts/verify-xll.ps1`, verifica a versão do assembly e do instalador, executa os testes offline (`tests/`), gera `SHA256SUMS.txt`, publica um único artefato e, em tags `v*`, cria a GitHub Release com attestation de build provenance, XLLs, instalador versionado + `CryptoRtdSetup.exe` (link estável), planilha de exemplo, README, LICENSE, `config.example.json`, `THIRD-PARTY-NOTICES.md` e `SHA256SUMS.txt`. Actions fixadas por SHA e Inno Setup fixado em 6.7.1.
+- `.github/workflows/pages.yml`: build e deploy separados; build só tem `contents: read` + `pages: read` e instala o MkDocs a partir de `requirements-pages.txt` com `--require-hashes`; apenas o deploy recebe `pages: write`/`id-token: write`.
 
 ## Estrutura
 
@@ -153,10 +221,12 @@ Gera `installer\output\CryptoRtdSetup-1.2.0.exe`.
 src/CryptoRtdXll/      projeto Excel-DNA (XLL)
 vendor/                Binance.Net e CryptoExchange.Net vendorizados (MIT)
 installer/             script Inno Setup + README do instalador
-samples/               planilha de exemplo com fórmulas RTD (Spot, Coinbase, Futures)
+samples/               planilha de exemplo (4 abas: Spot, Coinbase, Futures, Historico UDF)
+tests/                 testes persistentes offline/live opcionais
 docs/                  página do projeto (MkDocs Material)
 .github/workflows/     CI/CD (build, release, pages)
 THIRD-PARTY-NOTICES.md licenças completas das dependências empacotadas
+config.example.json    exemplo do config.json schema
 ```
 
 ## Créditos e licença
