@@ -117,7 +117,7 @@ jobs:
 
           $exe = "installer\output\CryptoRtdSetup-$ver.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "installer was not produced: $exe" }
-          $productVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          $productVersion = ([string](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion).Trim()
           if ($productVersion -ne $ver) { throw "installer ProductVersion '$productVersion' != '$ver'" }
           $fileVersion = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
           if ([string]::IsNullOrWhiteSpace($fileVersion)) { throw "installer FileVersion is empty" }
