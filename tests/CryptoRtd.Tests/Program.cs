@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -14,6 +14,14 @@ namespace CryptoRtd.Tests
         {
             bool live = args.Any(a => string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase));
             bool offline = args.Any(a => string.Equals(a, "--offline", StringComparison.OrdinalIgnoreCase)) || !live;
+            try
+            {
+                int minWorker, minIo;
+                ThreadPool.GetMinThreads(out minWorker, out minIo);
+                if (minWorker < 64 || minIo < 64)
+                    ThreadPool.SetMinThreads(Math.Max(minWorker, 64), Math.Max(minIo, 64));
+            }
+            catch { }
             _baseDir = Path.Combine(Path.GetTempPath(), "CryptoRtdTests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(_baseDir);
             Console.WriteLine("Test work dir: " + _baseDir);
@@ -39,6 +47,7 @@ namespace CryptoRtd.Tests
                     TestUdfContentionAndCache();
                     TestUdfCacheTtlPruneAndTimeout();
                     TestUdfGlobalFetchLimitsAndCompaction();
+                    TestUdfBackpressureDoesNotPoisonCache();
                     TestNLogRotationSmoke();
                     TestSymbolValidationAsyncSingleFlightAndConcurrency();
                     TestCultureAndSubscriptionManager();

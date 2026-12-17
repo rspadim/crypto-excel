@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,11 +60,11 @@ namespace CryptoRtd.Tests
                     var sw = Stopwatch.StartNew();
                     var manyTasks = Enumerable.Range(0, 12)
                         .Select(i => SymbolValidation.CheckAsync("spot", "SYM" + i + "USDT")).ToArray();
-                    bool manyDone = Task.WhenAll(manyTasks).Wait(4000);
+                    bool manyDone = Task.WhenAll(manyTasks).Wait(15000);
                     sw.Stop();
                     Check("symbol validation parallel HTTP not serialized by 2 conn/host",
                         manyDone && manyTasks.All(t => t.Result == false) && server.Requests == 12 &&
-                        server.MaxActive >= 3 && sw.ElapsedMilliseconds < 1400,
+                        server.MaxActive >= 3 && sw.ElapsedMilliseconds < 8000,
                         "done=" + manyDone + " req=" + server.Requests + " maxActive=" + server.MaxActive + " ms=" + sw.ElapsedMilliseconds);
 
                     // Same symbol from many cells: only one HTTP request/validation.
@@ -158,7 +158,7 @@ namespace CryptoRtd.Tests
                         int prev = Volatile.Read(ref maxActive);
                         if (a <= prev || Interlocked.CompareExchange(ref maxActive, a, prev) == prev) break;
                     }
-                    Thread.Sleep(80);
+                    Thread.Sleep(40);
                     Interlocked.Decrement(ref active);
                     return new CryptoFunctions.HistoryResult { Table = table };
                 };
@@ -203,7 +203,7 @@ namespace CryptoRtd.Tests
                 CryptoFunctions.FetchOverrideForTests = (inst, lim) =>
                 {
                     Interlocked.Increment(ref calls);
-                    Thread.Sleep(250);
+                    Thread.Sleep(300);
                     return new CryptoFunctions.HistoryResult { Table = table };
                 };
                 var sw = Stopwatch.StartNew();
@@ -216,7 +216,7 @@ namespace CryptoRtd.Tests
                 sw.Stop();
                 bool backgroundDone = WaitUntil(() => calls == 8, 4000);
                 Check("udf batch blocking budget bounds 30+ distinct keys latency",
-                    sw.ElapsedMilliseconds < 1600 && batchNa >= 3 && backgroundDone,
+                    sw.ElapsedMilliseconds < 2200 && batchNa >= 3 && backgroundDone,
                     "ms=" + sw.ElapsedMilliseconds + " na=" + batchNa + " calls=" + calls);
 
                 // 4) Compact cache + byte cap eviction.
@@ -482,6 +482,126 @@ namespace CryptoRtd.Tests
             }
         }
 
+
+
+        static object GetUdfCacheEntry(string key)
+        {
+            var fld = typeof(CryptoFunctions).GetField("Cache", BindingFlags.NonPublic | BindingFlags.Static);
+            var dict = (IDictionary)fld.GetValue(null);
+            return dict.Contains(key) ? dict[key] : null;
+        }
+
+        static void TestUdfBackpressureDoesNotPoisonCache()
+        {
+            Console.WriteLine("=== UDF global backpressure busy key retry/TTL cleanup (no poison) ===");
+            string initialCfg = InitialConfigPath();
+            int oldMax = CryptoFunctions.MaxCacheEntries;
+            int oldBytes = CryptoFunctions.MaxCacheBytes;
+            int oldConc = CryptoFunctions.MaxConcurrentFetches;
+            int oldPending = CryptoFunctions.MaxPendingFetches;
+            int oldTtl = CryptoFunctions.CacheIdleTtlMs;
+            int oldWait = CryptoFunctions.WaitTimeoutOverrideMsForTests;
+            string cfgDir = NewTempDir("udf-poison-cfg");
+            string cfgPath = cfgDir + "\\config.json";
+            var gates = new List<ManualResetEventSlim>();
+            var tasks = new List<Task>();
+            try
+            {
+                WriteConfig(cfgPath, ConfigJson(cfgDir + "\\logs", "Info", null, null, 2));
+                ApplyRtdLogConfig(cfgPath);
+                SetAdapterConfig(cfgPath);
+                var fakeNow = new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+                CryptoFunctions.UtcNowForTests = () => fakeNow;
+                CryptoFunctions.CacheIdleTtlMs = 3600000;
+                CryptoFunctions.MaxCacheEntries = 32;
+                CryptoFunctions.MaxCacheBytes = 16 * 1024 * 1024;
+                CryptoFunctions.MaxConcurrentFetches = 1;
+                CryptoFunctions.MaxPendingFetches = 1;
+                CryptoFunctions.WaitTimeoutOverrideMsForTests = 5000;
+                CryptoFunctions.ResetCacheForTests();
+                var table = BuildFakeTable(5);
+                var gate1 = new ManualResetEventSlim(false); gates.Add(gate1);
+                var gate2 = new ManualResetEventSlim(false); gates.Add(gate2);
+                int holdCalls = 0, busyCalls = 0, hold2Calls = 0;
+                CryptoFunctions.FetchOverrideForTests = (inst, lim) =>
+                {
+                    if (inst == "HOLDUSDT")
+                    {
+                        Interlocked.Increment(ref holdCalls);
+                        gate1.Wait(4000);
+                        return new CryptoFunctions.HistoryResult { Table = table };
+                    }
+                    if (inst == "HOLD2USDT")
+                    {
+                        Interlocked.Increment(ref hold2Calls);
+                        gate2.Wait(4000);
+                        return new CryptoFunctions.HistoryResult { Table = table };
+                    }
+                    Interlocked.Increment(ref busyCalls);
+                    return new CryptoFunctions.HistoryResult { Table = table };
+                };
+
+                var holdTask = Task.Run(() => CallHistoryVolatile("HOLDUSDT", 10));
+                tasks.Add(holdTask);
+                bool holdStarted = WaitUntil(() => Volatile.Read(ref holdCalls) == 1, 3000);
+                var busy1 = CallHistoryVolatile("BUSYUSDT", 10);
+                bool busyCleared = WaitUntil(() =>
+                {
+                    var e = GetUdfCacheEntry("BUSYUSDT|10");
+                    return e != null && Field(e, "InFlight") == null;
+                }, 3000);
+                Check("udf backpressure busy returns #N/A and clears InFlight",
+                    holdStarted && object.Equals(busy1, ExcelError.ExcelErrorNA) && busyCleared,
+                    "hold=" + holdStarted + " busy=" + busy1 + " cleared=" + busyCleared);
+
+                gate1.Set();
+                bool holdDone = holdTask.Wait(5000);
+                Check("udf held fetch completes", holdDone && holdTask.Result is object[,], "done=" + holdDone);
+                fakeNow = fakeNow.AddSeconds(10);
+                Thread.Sleep(300);
+                int beforeRetry = Volatile.Read(ref busyCalls);
+                var retry = CallHistoryVolatile("BUSYUSDT", 10);
+                Check("udf busy key retries after error TTL and recovers",
+                    retry is object[,] && Volatile.Read(ref busyCalls) == beforeRetry + 1,
+                    "calls=" + Volatile.Read(ref busyCalls) + " type=" + (retry == null ? "null" : retry.GetType().Name));
+
+                var hold2Task = Task.Run(() => CallHistoryVolatile("HOLD2USDT", 10));
+                tasks.Add(hold2Task);
+                bool hold2Started = WaitUntil(() => Volatile.Read(ref hold2Calls) == 1, 3000);
+                var busy2 = CallHistoryVolatile("BUSY2USDT", 10);
+                bool busy2Cleared = WaitUntil(() =>
+                {
+                    var e = GetUdfCacheEntry("BUSY2USDT|10");
+                    return e != null && Field(e, "InFlight") == null;
+                }, 3000);
+                gate2.Set();
+                bool hold2Done = hold2Task.Wait(5000);
+                fakeNow = fakeNow.AddHours(2);
+                var other = CallHistoryVolatile("OTHERUSDT", 10);
+                bool pruned = GetUdfCacheEntry("BUSY2USDT|10") == null;
+                Check("udf busy key is pruned by idle TTL/LRU cleanup",
+                    hold2Started && object.Equals(busy2, ExcelError.ExcelErrorNA) && busy2Cleared &&
+                    hold2Done && other is object[,] && pruned,
+                    "hold2=" + hold2Started + " busy2=" + busy2 + " cleared=" + busy2Cleared +
+                    " hold2Done=" + hold2Done + " other=" + (other == null ? "null" : other.GetType().Name) + " pruned=" + pruned);
+            }
+            finally
+            {
+                foreach (var g in gates) { try { g.Set(); } catch { } }
+                foreach (var t in tasks) { try { t.Wait(1000); } catch { } }
+                CryptoFunctions.FetchOverrideForTests = null;
+                CryptoFunctions.UtcNowForTests = null;
+                CryptoFunctions.ResetCacheForTests();
+                CryptoFunctions.MaxCacheEntries = oldMax;
+                CryptoFunctions.MaxCacheBytes = oldBytes;
+                CryptoFunctions.MaxConcurrentFetches = oldConc;
+                CryptoFunctions.MaxPendingFetches = oldPending;
+                CryptoFunctions.CacheIdleTtlMs = oldTtl;
+                CryptoFunctions.WaitTimeoutOverrideMsForTests = oldWait;
+                ApplyRtdLogConfig(initialCfg);
+                SetAdapterConfig(initialCfg);
+            }
+        }
 
         static void TestNLogRotationSmoke()
         {

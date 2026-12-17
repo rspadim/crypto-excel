@@ -51,8 +51,13 @@ namespace CryptoRtd
         readonly Dictionary<string, CancellationTokenSource> _productCts = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
         readonly List<Task> _idleTasks = new List<Task>();
         bool _idleDisconnectInProgress;
+        int _subscribeSendAttempts;
+        int _subscribeRetrySendAttempts;
         volatile bool _stopped;
         volatile bool _started;
+
+        internal int SubscribeSendAttemptsForTests { get { return Volatile.Read(ref _subscribeSendAttempts); } }
+        internal int SubscribeRetryAttemptsForTests { get { return Volatile.Read(ref _subscribeRetrySendAttempts); } }
 
         public CoinbaseAdapter(SubscriptionManager subMgr)
         {
@@ -374,6 +379,8 @@ namespace CryptoRtd
                             {
                                 lock (_sync) { return _productPaths.ContainsKey(p); }
                             };
+                            Interlocked.Increment(ref _subscribeSendAttempts);
+                            if (attempt > 1) Interlocked.Increment(ref _subscribeRetrySendAttempts);
                             await _socket.SubscribeTickers(token, desired, product).ConfigureAwait(false);
                             if (_stopped)
                             {

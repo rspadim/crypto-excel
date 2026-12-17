@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -542,37 +542,49 @@ namespace CryptoRtdXll
         static async Task<HistoryResult> FetchHistoryAsync(string instrument, int limit, bool volatileMode,
             int refreshSec, int waitTimeoutMs, int generation)
         {
+            // Always yield before running any body: the caller assigns entry.InFlight
+            // while holding Sync, and the cache update below must never execute
+            // synchronously before that assignment (e.g. the local busy path).
+            await Task.Yield();
             string key = instrument + "|" + limit.ToString(CultureInfo.InvariantCulture);
             HistoryResult result;
-            int pending = Interlocked.Increment(ref _pendingFetches);
-            if (pending > Math.Max(1, MaxPendingFetches))
+            try
             {
-                Interlocked.Decrement(ref _pendingFetches);
-                result = new HistoryResult { Error = "busy" };
-            }
-            else
-            {
-                bool acquired = false;
-                SemaphoreSlim gate = FetchGate;
-                try
+                int pending = Interlocked.Increment(ref _pendingFetches);
+                if (pending > Math.Max(1, MaxPendingFetches))
                 {
-                    await gate.WaitAsync().ConfigureAwait(false);
-                    acquired = true;
-                    result = await Task.Run(() => FetchOnce(instrument, limit, waitTimeoutMs)).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    result = new HistoryResult { Error = "fetch failed" };
-                    WarnThrottled("fetch-exception", "CRYPTORTD_HISTORY fetch failed: " + RtdLog.ErrorText(ex));
-                }
-                finally
-                {
-                    if (acquired)
-                    {
-                        try { gate.Release(); } catch { }
-                    }
                     Interlocked.Decrement(ref _pendingFetches);
+                    result = new HistoryResult { Error = "busy" };
                 }
+                else
+                {
+                    bool acquired = false;
+                    SemaphoreSlim gate = FetchGate;
+                    try
+                    {
+                        await gate.WaitAsync().ConfigureAwait(false);
+                        acquired = true;
+                        result = await Task.Run(() => FetchOnce(instrument, limit, waitTimeoutMs)).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        result = new HistoryResult { Error = "fetch failed" };
+                        WarnThrottled("fetch-exception", "CRYPTORTD_HISTORY fetch failed: " + RtdLog.ErrorText(ex));
+                    }
+                    finally
+                    {
+                        if (acquired)
+                        {
+                            try { gate.Release(); } catch { }
+                        }
+                        Interlocked.Decrement(ref _pendingFetches);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                result = new HistoryResult { Error = "fetch failed" };
+                WarnThrottled("fetch-exception", "CRYPTORTD_HISTORY fetch failed: " + RtdLog.ErrorText(ex));
             }
 
             lock (Sync)
@@ -586,37 +598,43 @@ namespace CryptoRtdXll
                     entry = new CacheEntry();
                     Cache[key] = entry;
                 }
-                entry.LastAccessUtc = now;
-                CachedHistory compact = null;
-                if (result.Error == null && result.Table != null)
-                    compact = CachedHistory.FromTable(result.Table, instrument);
-                if (compact != null)
+                try
                 {
-                    entry.Table = compact;
-                    entry.Error = null;
-                    entry.ErrorUntilUtc = DateTime.MinValue;
-                    entry.LastSuccessUtc = now;
-                    if (result.RateLimited && result.RetryAfterSec > 0)
-                        entry.BackoffUntilUtc = now.AddSeconds(result.RetryAfterSec);
-                    else
-                        entry.BackoffUntilUtc = DateTime.MinValue;
-                }
-                else
-                {
-                    entry.Error = result.Error ?? "request failed";
-                    int errorCacheSec = volatileMode ? Math.Min(refreshSec, 15) : 2;
-                    if (errorCacheSec < 1) errorCacheSec = 1;
-                    entry.ErrorUntilUtc = now.AddSeconds(errorCacheSec);
-                    if (result.RateLimited)
+                    entry.LastAccessUtc = now;
+                    CachedHistory compact = null;
+                    if (result.Error == null && result.Table != null)
+                        compact = CachedHistory.FromTable(result.Table, instrument);
+                    if (compact != null)
                     {
-                        int retry = result.RetryAfterSec > 0 ? result.RetryAfterSec : Math.Max(30, refreshSec);
-                        entry.BackoffUntilUtc = now.AddSeconds(retry);
+                        entry.Table = compact;
+                        entry.Error = null;
+                        entry.ErrorUntilUtc = DateTime.MinValue;
+                        entry.LastSuccessUtc = now;
+                        if (result.RateLimited && result.RetryAfterSec > 0)
+                            entry.BackoffUntilUtc = now.AddSeconds(result.RetryAfterSec);
+                        else
+                            entry.BackoffUntilUtc = DateTime.MinValue;
                     }
+                    else
+                    {
+                        entry.Error = result.Error ?? "request failed";
+                        int errorCacheSec = volatileMode ? Math.Min(refreshSec, 15) : 2;
+                        if (errorCacheSec < 1) errorCacheSec = 1;
+                        entry.ErrorUntilUtc = now.AddSeconds(errorCacheSec);
+                        if (result.RateLimited)
+                        {
+                            int retry = result.RetryAfterSec > 0 ? result.RetryAfterSec : Math.Max(30, refreshSec);
+                            entry.BackoffUntilUtc = now.AddSeconds(retry);
+                        }
+                    }
+                    PruneExpiredCacheLocked(now);
+                    PruneCacheCapacityLocked(key);
                 }
-                entry.InFlight = null;
-                entry.InFlightDeadlineTicks = 0;
-                PruneExpiredCacheLocked(now);
-                PruneCacheCapacityLocked(key);
+                finally
+                {
+                    entry.InFlight = null;
+                    entry.InFlightDeadlineTicks = 0;
+                }
             }
             return result;
         }

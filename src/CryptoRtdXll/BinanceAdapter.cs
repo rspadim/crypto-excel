@@ -1,4 +1,4 @@
-﻿using Binance.Net;
+using Binance.Net;
 using Binance.Net.Objects;
 using CryptoExchange.Net;
 using System;

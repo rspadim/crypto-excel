@@ -226,10 +226,12 @@ namespace CryptoRtd.Tests
             // Multiple keys concurrent: one fetch per key.
             CryptoFunctions.ResetCacheForTests();
             fakeCalls = 0;
+            int fakeDone = 0;
             Func<string, int, CryptoFunctions.HistoryResult> slowFetch2 = (inst, lim) =>
             {
                 Interlocked.Increment(ref fakeCalls);
                 Thread.Sleep(50);
+                Interlocked.Increment(ref fakeDone);
                 return new CryptoFunctions.HistoryResult { Table = bigTable };
             };
             CryptoFunctions.FetchOverrideForTests = slowFetch2;
@@ -239,8 +241,10 @@ namespace CryptoRtd.Tests
                 int lim = (i % 4 < 2) ? 5 : 10;
                 CallHistoryVolatile(inst, lim);
             });
-            Check("udf volatile multiple keys single-flight per key", CryptoFunctions.RequestCount == 4 && fakeCalls == 4,
-                "req=" + CryptoFunctions.RequestCount + " fake=" + fakeCalls);
+            WaitUntil(() => Volatile.Read(ref fakeCalls) >= 4 && Volatile.Read(ref fakeDone) >= 4, 5000);
+            Check("udf volatile multiple keys single-flight per key",
+                CryptoFunctions.RequestCount == 4 && fakeCalls == 4 && fakeDone == 4,
+                "req=" + CryptoFunctions.RequestCount + " fake=" + fakeCalls + " done=" + fakeDone);
 
             // Error cached short period, then retry and recover.
             CryptoFunctions.ResetCacheForTests();

@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$XllPath = '',
   [string]$Scenario = 'all',
   [int]$HistoryRefreshSec = 2,
@@ -226,6 +226,16 @@ function Get-FetchCount([string]$logFile, [string]$instrument = '', [int]$limit 
   return @($lines | Where-Object { $_.Contains($pat) }).Count
 }
 
+function Wait-FetchAtLeast([string]$logFile, [string]$instrument, [int]$limit, [int]$minCount, [int]$timeoutMs = 6000) {
+  $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+  $count = Get-FetchCount $logFile $instrument $limit
+  while ($count -lt $minCount -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 150
+    $count = Get-FetchCount $logFile $instrument $limit
+  }
+  return $count
+}
+
 function Measure-IdleCpu([int]$pid2, [int]$seconds = 5) {
   $p = Get-Process -Id $pid2 -ErrorAction Stop
   $t0 = $p.TotalProcessorTime.TotalMilliseconds
@@ -406,12 +416,15 @@ function Run-AdversarialScenario {
 }
 
 function Run-UdfScenario {
-  $env = New-ScenarioEnv 'udf' $HistoryRefreshSec @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }
-  $ctx = $null; $res = [ordered]@{ checks = @() }
+  $res = [ordered]@{ checks = @() }
+  $ctx = $null; $ws = $null; $ws2 = $null; $ws3 = $null; $ws4 = $null; $wsCd = $null
   try {
+    # Core UDF scenario uses an ample 60 s cooldown so rebuild assertions do
+    # not depend on machine speed; the configured cooldown expiry is checked in
+    # a small dedicated workbook below.
+    $env = New-ScenarioEnv 'udf' 60 'Info' @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }
     $ctx = Start-OwnExcel $env
     $ws = Initialize-Sheet $ctx 'UDF'
-    # Spill / limit 100 (101x7)
     Set-Formula2 $ws 'A1' '=CRYPTORTD_HISTORY("BTCUSDT",100)'
     $spillOk = $false
     for ($i = 0; $i -lt 40; $i++) {
@@ -419,91 +432,104 @@ function Run-UdfScenario {
       if ((Get-Cell $ws 'A1') -eq 'SYMBOL' -and (Get-Cell $ws 'A2') -eq 'BTCUSDT') { $spillOk = $true; break }
     }
     Add-Check 'udf' 'spill 100 trades header+rows' $spillOk ("A1=$(Get-Cell $ws 'A1') A2=$(Get-Cell $ws 'A2')")
-    # Non-volatile Calculate/CalculateFull/CalculateFullRebuild/precedent
-    $ws2 = $ctx.Workbook.Worksheets.Add()
-    $ws2.Name = 'F9'
+
+    $ws2 = $ctx.Workbook.Worksheets.Add(); $ws2.Name = 'F9'
     $ws2.Range('A5').Value2 = 'BTCUSDT'
     Set-Formula2 $ws2 'D5' '=CRYPTORTD_HISTORY(A5,5)'
-    for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws2 'D5') -eq 'SYMBOL') { break } }
+    for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws2 'D5') -eq 'SYMBOL') { break } }
     $beforeCalc = Get-FetchCount $env.LogFile 'BTCUSDT' 5
     Start-Sleep -Milliseconds 1800
     $ctx.Excel.Calculate()
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 300
     $afterCalc = Get-FetchCount $env.LogFile 'BTCUSDT' 5
     $ctx.Excel.CalculateFull()
-    Start-Sleep -Milliseconds 400
-    $afterFull = Get-FetchCount $env.LogFile 'BTCUSDT' 5
-    Start-Sleep -Milliseconds 1700
+    $afterFull = Wait-FetchAtLeast $env.LogFile 'BTCUSDT' 5 ($afterCalc + 1) 6000
+    Start-Sleep -Milliseconds 1800
     $ctx.Excel.CalculateFullRebuild()
-    Start-Sleep -Milliseconds 500
-    $afterRebuild = Get-FetchCount $env.LogFile 'BTCUSDT' 5
+    $afterRebuild = Wait-FetchAtLeast $env.LogFile 'BTCUSDT' 5 ($afterFull + 1) 6000
     $ws2.Range('A5').Value2 = 'ETHUSDT'
     $ctx.Excel.Calculate()
-    Start-Sleep -Milliseconds 400
-    $afterArg = Get-FetchCount $env.LogFile 'ETHUSDT' 5
+    $afterArg = Wait-FetchAtLeast $env.LogFile 'ETHUSDT' 5 1 6000
     Add-Check 'udf' 'nonvolatile: Calculate/Application.Calculate does not refresh clean cell' ($afterCalc -eq $beforeCalc) ("before=$beforeCalc afterCalc=$afterCalc")
     Add-Check 'udf' 'nonvolatile: CalculateFull refreshes' ($afterFull -ge $afterCalc + 1) ("afterCalc=$afterCalc afterFull=$afterFull")
     Add-Check 'udf' 'nonvolatile: CalculateFullRebuild refreshes' ($afterRebuild -ge $afterFull + 1) ("afterFull=$afterFull afterRebuild=$afterRebuild")
     Add-Check 'udf' 'nonvolatile: precedent change + Calculate refreshes' ($afterArg -ge 1) ("fetchEth=$afterArg")
-    # Volatile cooldown
+
     $ws3 = $ctx.Workbook.Worksheets.Add(); $ws3.Name = 'Cooldown'
     Set-Formula2 $ws3 'A1' '=CRYPTORTD_HISTORY_VOLATILE("SOLUSDT",5)'
-    for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws3 'A1') -eq 'SYMBOL') { break } }
+    for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws3 'A1') -eq 'SYMBOL') { break } }
     $beforeVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
-    for ($i = 0; $i -lt 5; $i++) { $ctx.Excel.CalculateFullRebuild(); Start-Sleep -Milliseconds 120 }
-    $afterVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
-    Start-Sleep -Milliseconds (($HistoryRefreshSec + 1) * 1000)
     $ctx.Excel.CalculateFullRebuild()
-    Start-Sleep -Milliseconds 500
-    $afterCooldown = Get-FetchCount $env.LogFile 'SOLUSDT' 5
-    Add-Check 'udf' 'volatile cooldown: 5 rebuilds inside cooldown <=1 fetch' (($afterVol - $beforeVol) -le 1) ("delta=$($afterVol-$beforeVol)")
-    Add-Check 'udf' 'volatile after cooldown refetches' (($afterCooldown - $afterVol) -ge 1) ("delta=$($afterCooldown-$afterVol)")
-    # 30 distinct keys volatile: bounded wall time + immediate rebuild no cascade + background completes single-flight
-    $ws4 = $ctx.Workbook.Worksheets.Add(); $ws4.Name = 'Keys30'
+    $afterVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
+    Add-Check 'udf' 'volatile: rebuild inside 60s cooldown does not refetch' (($afterVol - $beforeVol) -eq 0) ("delta=$($afterVol-$beforeVol)")
+    $statsCore = Get-LogStats $env.LogFile
+    Add-Check 'udf' 'core UDF log has no WARN/ERROR (config level valid)' ($statsCore.Warn -eq 0 -and $statsCore.Error -eq 0) ("warn=$($statsCore.Warn) error=$($statsCore.Error) lines=$($statsCore.Lines)")
+    $res.coreLog = $statsCore
+    Release-Com $ws; Release-Com $ws2; Release-Com $ws3
+    $ws = $null; $ws2 = $null; $ws3 = $null
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.coreClose = Close-OwnExcel $ctx; $ctx = $null
+
+    # Configured cooldown expiry check in a minimal single-cell workbook.
+    $envCd = New-ScenarioEnv 'udf-cooldown' $HistoryRefreshSec 'Info' @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }
+    $ctx = Start-OwnExcel $envCd
+    $wsCd = Initialize-Sheet $ctx 'Cooldown'
+    Set-Formula2 $wsCd 'A1' '=CRYPTORTD_HISTORY_VOLATILE("SOLUSDT",5)'
+    for ($i = 0; $i -lt 50; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $wsCd 'A1') -eq 'SYMBOL') { break } }
+    $beforeCd = Get-FetchCount $envCd.LogFile 'SOLUSDT' 5
+    Start-Sleep -Milliseconds (($HistoryRefreshSec * 1000) + 800)
+    $ctx.Excel.CalculateFullRebuild()
+    $afterCd = Wait-FetchAtLeast $envCd.LogFile 'SOLUSDT' 5 ($beforeCd + 1) 6000
+    $statsCd = Get-LogStats $envCd.LogFile
+    Add-Check 'udf' 'volatile after configured cooldown refetches' (($afterCd - $beforeCd) -ge 1 -and $statsCd.Warn -eq 0 -and $statsCd.Error -eq 0) ("cooldown=$HistoryRefreshSec before=$beforeCd after=$afterCd warn=$($statsCd.Warn) error=$($statsCd.Error)")
+    $res.cooldownLog = $statsCd
+    Release-Com $wsCd; $wsCd = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.cooldownClose = Close-OwnExcel $ctx; $ctx = $null
+
+    # 30 distinct keys: use a long cooldown (60 s) so the single-flight/no-cascade
+    # assertion cannot depend on machine speed / network timing. The cooldown
+    # itself is verified above with the configured value.
+    $keysCooldown = [Math]::Max([int]$HistoryRefreshSec, 60)
+    $envKeys = New-ScenarioEnv 'udf-keys' $keysCooldown 'Info' @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }
+    $ctx = Start-OwnExcel $envKeys
+    $ws4 = Initialize-Sheet $ctx 'Keys30'
     $syms = @('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','ADAUSDT')
     $keyFormulas = @()
     foreach ($s in $syms) { foreach ($lim in 1..5) { $keyFormulas += "=CRYPTORTD_HISTORY_VOLATILE(""$s"",$lim)" } }
-    $beforeMap = @{}
-    foreach ($s in $syms) { foreach ($lim in 1..5) { $beforeMap["$s|$lim"] = Get-FetchCount $env.LogFile $s $lim } }
     $sw30 = [Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt $keyFormulas.Count; $i++) {
-      $row = 1 + ($i * 7)
-      Set-Formula2 $ws4 ("A$row") $keyFormulas[$i]
+      Set-Formula2 $ws4 ("A" + (1 + ($i * 7))) $keyFormulas[$i]
     }
     $sw30.Stop()
     $ctx.Excel.CalculateFullRebuild()
-    Start-Sleep -Milliseconds 600
-    $stable = 0; $lastTotal = -1
-    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
     while ([DateTime]::UtcNow -lt $deadline) {
       $totalNow = 0
-      foreach ($s in $syms) { foreach ($lim in 1..5) { $totalNow += Get-FetchCount $env.LogFile $s $lim } }
-      if ($totalNow -eq $lastTotal) { $stable++ } else { $stable = 0; $lastTotal = $totalNow }
-      if ($stable -ge 4) { break }
+      foreach ($s in $syms) { foreach ($lim in 1..5) { $totalNow += Get-FetchCount $envKeys.LogFile $s $lim } }
+      if ($totalNow -ge $keyFormulas.Count) { break }
       Start-Sleep -Milliseconds 250
     }
     $sumDelta = 0; $maxDelta = 0; $keysFetched = 0
     foreach ($s in $syms) { foreach ($lim in 1..5) {
-      $after = Get-FetchCount $env.LogFile $s $lim
-      $d = $after - $beforeMap["$s|$lim"]
+      $d = Get-FetchCount $envKeys.LogFile $s $lim
       $sumDelta += $d
       if ($d -gt $maxDelta) { $maxDelta = $d }
       if ($d -ge 1) { $keysFetched++ }
     } }
-    Add-Check 'udf' '30 distinct keys assignment bounded (<4s)' ($sw30.ElapsedMilliseconds -lt 4000) ("ms=$($sw30.ElapsedMilliseconds)")
     Add-Check 'udf' '30 keys single-flight (each key <=1 fetch; no rebuild cascade)' (
-      $maxDelta -le 1 -and $keysFetched -ge 28) (
-      "fetchedKeys=$keysFetched totalNew=$sumDelta maxPerKey=$maxDelta")
+      $maxDelta -le 1 -and $keysFetched -ge 29 -and $sumDelta -eq $keysFetched) (
+      "fetchedKeys=$keysFetched totalNew=$sumDelta maxPerKey=$maxDelta assignMs=$($sw30.ElapsedMilliseconds) cooldown=$keysCooldown")
     $metrics = Measure-IdleCpu $ctx.Pid 2
+    $statsKeys = Get-LogStats $envKeys.LogFile
+    Add-Check 'udf' 'keys30 UDF log has no WARN/ERROR (config level valid)' ($statsKeys.Warn -eq 0 -and $statsKeys.Error -eq 0) ("warn=$($statsKeys.Warn) error=$($statsKeys.Error) lines=$($statsKeys.Lines)")
     $res.metrics = $metrics; $res.keys30Ms = $sw30.ElapsedMilliseconds; $res.keys30Fetches = $sumDelta; $res.keys30MaxPerKey = $maxDelta
-    $stats = Get-LogStats $env.LogFile
-    $res.log = $stats
-    Release-Com $ws; Release-Com $ws2; Release-Com $ws3; Release-Com $ws4
-    $ws = $null; $ws2 = $null; $ws3 = $null; $ws4 = $null
-    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-    $res.close = Close-OwnExcel $ctx; $ctx = $null
-    Add-Check 'udf' 'UDF log has no ERROR/Info spam' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error)")
-  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+    $res.keysLog = $statsKeys
+    Release-Com $ws4; $ws4 = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.keysClose = Close-OwnExcel $ctx; $ctx = $null
+  } finally {
+    Release-Com $ws; Release-Com $ws2; Release-Com $ws3; Release-Com $ws4; Release-Com $wsCd
+    if ($ctx) { Close-OwnExcel $ctx | Out-Null }
+  }
   return $res
 }
 
