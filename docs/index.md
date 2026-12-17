@@ -1,4 +1,4 @@
-﻿# Cotações de criptomoedas ao vivo no seu Excel
+# Cotações de criptomoedas ao vivo no seu Excel
 
 **Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
@@ -23,7 +23,7 @@
 - **Planilha pronta:** não precisa montar fórmulas nem conhecer programação.
 - **Cotações ao vivo:** compra, venda, spread, máxima, mínima, volume, variação, profundidade do livro e candles.
 - **Atualização automática:** os valores mudam conforme o mercado, sem precisar clicar em nada.
-- **Histórico em tabela:** UDFs `CRYPTORTD_HISTORY` (não volátil, atualiza com F9/macro) e `CRYPTORTD_HISTORY_VOLATILE` (volátil com cooldown configurável) retornam os trades em matriz, sem o limite de 255 caracteres do RTD.
+- **Histórico em tabela:** UDFs `CRYPTORTD_HISTORY` (não volátil, atualiza com Ctrl+Alt+F9/`CalculateFullRebuild`/mudança de precedente/macro) e `CRYPTORTD_HISTORY_VOLATILE` (volátil com cooldown configurável) retornam os trades em matriz, sem o limite de 255 caracteres do RTD.
 - **Sem conta nem API:** são dados públicos de mercado; não é preciso criar conta na exchange nem informar chaves (credenciais opcionais ficam em `config.json`).
 - **Vários mercados:** Binance Spot, Binance Futures (USDⓈ-M e COIN-M) e Coinbase.
 - **Funciona no seu Excel:** Excel 64 ou 32 bits em Windows 10/11 (o .NET Framework 4.8 necessário já vem com o Windows; o instalador avisa se faltar).
@@ -113,7 +113,7 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
     ### Histórico em tabela (UDFs)
 
     ```excel
-    =CRYPTORTD_HISTORY("BTCUSDT", 100)          ' não volátil: F9/macro/mudança de argumentos
+    =CRYPTORTD_HISTORY("BTCUSDT", 100)          ' não volátil: Ctrl+Alt+F9/CalculateFull*/mudança de argumentos
     =CRYPTORTD_HISTORY_VOLATILE("BTCUSDT", 100) ' volátil com cooldown historyRefreshSec
     ```
 

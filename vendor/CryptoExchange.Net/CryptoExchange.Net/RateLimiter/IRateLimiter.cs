@@ -1,4 +1,4 @@
-﻿namespace CryptoExchange.Net.RateLimiter
+namespace CryptoExchange.Net.RateLimiter
 {
     public interface IRateLimiter
     {

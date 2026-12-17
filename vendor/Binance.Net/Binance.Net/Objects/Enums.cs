@@ -1,4 +1,4 @@
-﻿namespace Binance.Net.Objects
+namespace Binance.Net.Objects
 {
     public enum SymbolType
     {

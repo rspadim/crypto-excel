@@ -1,4 +1,4 @@
-﻿using Binance.Net.Converters;
+using Binance.Net.Converters;
 using Newtonsoft.Json;
 
 namespace Binance.Net.Objects

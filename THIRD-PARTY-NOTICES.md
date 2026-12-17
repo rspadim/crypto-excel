@@ -1,4 +1,4 @@
-﻿# Third-Party Notices (CryptoRtd 1.2.1)
+# Third-Party Notices (CryptoRtd 1.2.1)
 
 CryptoRtd XLL bundles the following third-party components inside the packed
 XLL files (`CryptoRtdXll64-packed.xll`, `CryptoRtdXll-packed.xll`) and also

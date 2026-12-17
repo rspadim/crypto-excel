@@ -1,4 +1,4 @@
-﻿using CryptoExchange.Net.RateLimiter;
+using CryptoExchange.Net.RateLimiter;
 
 namespace CryptoExchange.Net.Interfaces
 {

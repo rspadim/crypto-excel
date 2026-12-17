@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using Binance.Net.Objects;
 using CryptoExchange.Net.Converters;
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace CryptoExchange.Net.Authentication
 {

@@ -1,4 +1,4 @@
-﻿namespace Binance.Net.Objects
+namespace Binance.Net.Objects
 {
     /// <summary>
     /// Object containing the listen key

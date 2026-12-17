@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using CryptoExchange.Net.Converters;
 using Newtonsoft.Json;
 

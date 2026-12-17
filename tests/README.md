@@ -1,4 +1,4 @@
-﻿# Testes automatizados (CryptoRtd)
+# Testes automatizados (CryptoRtd)
 
 Testes persistentes em .NET Framework 4.8, determinísticos/offline por padrão, para:
 
@@ -20,11 +20,12 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1 -Live
 
 O script compila o XLL em Release e o projeto `tests/CryptoRtd.Tests`, executa o console de testes e retorna exit code diferente de zero em qualquer falha (`PASS`/`FAIL`/`SKIP` e `SUMMARY PASS=... FAIL=... SKIP=...`). Os testes usam diretório temporário próprio e configuração `config.json` isolada; não leem nem alteram `%LOCALAPPDATA%\CryptoRtd\config.json` nem o Excel do usuário. A rede/relógio da UDF são injetados por seams internos (`FetchOverrideForTests`, `UtcNowForTests`) e os testes live são opcionais.
 
-Testes ao vivo de Excel COM são executados separadamente e não fazem parte do CI obrigatório (abrem Excel próprio oculto e restauram o registro COM): `powershell -ExecutionPolicy Bypass -File .\tests\Run-ExcelComTests.ps1` (fanout, UDF/F9/spill, adversarial, CPU/memória, sample, concorrência/fechamento), sempre com `config.json`/logs em pasta temporária própria. O instalador tem teste isolado `powershell -ExecutionPolicy Bypass -File .\tests\Test-InstallerUpgrade.ps1` (executado no CI), que compila um setup mínimo com o `[InstallDelete]` real e valida remoção de 27 arquivos legados falsos preservando packed XLL/config/log/sample/arquivos desconhecidos.
+Testes ao vivo de Excel COM são executados separadamente e não fazem parte do CI obrigatório (abrem Excel próprio oculto e restauram o registro COM): `powershell -ExecutionPolicy Bypass -File .\tests\Run-ExcelComTests.ps1` (fanout, UDF/CalculateFull*/spill, adversarial, CPU/memória, sample, concorrência/fechamento), sempre com `config.json`/logs em pasta temporária própria. O instalador tem teste isolado `powershell -ExecutionPolicy Bypass -File .\tests\Test-InstallerUpgrade.ps1` (executado no CI), que compila um setup mínimo com o `[InstallDelete]` real e valida remoção de 27 arquivos legados falsos preservando packed XLL/config/log/sample/arquivos desconhecidos.
 
 ## Estrutura
 
 - `tests/Run-HistoryTests.ps1` — orquestrador de build + execução.
 - `tests/Test-InstallerUpgrade.ps1` — Teste isolado de upgrade/`[InstallDelete]` (Inno Setup).
+- `tests/Test-RepoHygiene.ps1` — Verificacao de higiene do repositorio (arquivos de texto rastreados sem BOM UTF-8, somente LF, sem NUL/controles); chamada por `Run-HistoryTests.ps1` e pelo CI. `.gitattributes` fixa `eol=lf` para texto e marca binarios (`*.xlsx`, `*.snk`).
 - `tests/Run-ExcelComTests.ps1` — harness opcional de Excel COM (não roda no CI).
 - `tests/CryptoRtd.Tests/` — console de testes (`Program.cs`, `Tests.Config.cs`, `Tests.Udf.cs`, `Tests.Regressions.cs`, `Tests.Lifecycle.cs`, `Tests.Live.cs`, `Tests.Round4.cs`, `Tests.LoadFixes.cs`, `WsTestServer.cs`, `HttpTestServer.cs`, `TestHelpers.cs`).

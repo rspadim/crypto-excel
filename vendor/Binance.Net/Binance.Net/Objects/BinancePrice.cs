@@ -1,4 +1,4 @@
-﻿namespace Binance.Net.Objects
+namespace Binance.Net.Objects
 {
     /// <summary>
     /// The price of a symbol

@@ -1,4 +1,4 @@
-﻿# Instalador CryptoRtd
+# Instalador CryptoRtd
 
 Instalador [Inno Setup 6](https://jrsoftware.org/isinfo.php) por usuário (sem admin) para o add-in CryptoRtd XLL.
 

@@ -1,4 +1,4 @@
-﻿name: Build & Release CryptoRtd
+name: Build & Release CryptoRtd
 
 on:
   push:
@@ -51,6 +51,12 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "version=$version"
+
+      - name: Verify repo text hygiene (UTF-8 no BOM, LF, no NUL/control)
+        shell: pwsh
+        run: |
+          & 'tests/Test-RepoHygiene.ps1'
+          if (-not $?) { throw "repository text hygiene failed" }
 
       - name: Restore locked dependencies
         shell: pwsh

@@ -1,4 +1,4 @@
-﻿using CryptoExchange.Net.Logging;
+using CryptoExchange.Net.Logging;
 
 namespace CryptoExchange.Net.Interfaces
 {

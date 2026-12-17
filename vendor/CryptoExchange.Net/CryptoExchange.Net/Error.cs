@@ -1,4 +1,4 @@
-﻿namespace CryptoExchange.Net
+namespace CryptoExchange.Net
 {
     public abstract class Error
     {

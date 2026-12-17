@@ -1,4 +1,4 @@
-﻿; CryptoRtd installer + uninstaller (Inno Setup 6).
+; CryptoRtd installer + uninstaller (Inno Setup 6).
 ;
 ; Build:  iscc /DAppVersion=1.2.1 .\installer\CryptoRtd.iss
 ; CI builds it on every run and attaches CryptoRtdSetup-<version>.exe and the

@@ -1,4 +1,4 @@
-﻿using System.Threading.Tasks;
+using System.Threading.Tasks;
 using CryptoExchange.Net.Interfaces;
 
 namespace Binance.Net.Objects

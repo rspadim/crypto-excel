@@ -10,6 +10,11 @@ $xllProj = Join-Path $repoRoot 'src\CryptoRtdXll\CryptoRtdXll.csproj'
 $testProj = Join-Path $PSScriptRoot 'CryptoRtd.Tests\CryptoRtd.Tests.csproj'
 $testExe = Join-Path $PSScriptRoot 'CryptoRtd.Tests\bin\Release\net48\CryptoRtd.Tests.exe'
 
+$hygiene = Join-Path $PSScriptRoot 'Test-RepoHygiene.ps1'
+Write-Host 'Checking repository text hygiene (no BOM/CRLF/NUL)...'
+& $hygiene
+if ($LASTEXITCODE -ne 0) { throw "repository hygiene check failed (exit $LASTEXITCODE)" }
+
 if (-not $SkipXllBuild) {
   Write-Host "Building XLL (Release)..."
   & dotnet build $xllProj -c Release --nologo
