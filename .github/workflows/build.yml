@@ -10,51 +10,92 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '8.0.404'
+
+      - name: Determine and validate version
+        id: version
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $csproj = 'src/CryptoRtdXll/CryptoRtdXll.csproj'
+          $m = Select-String -LiteralPath $csproj -Pattern '<Version>([^<]+)</Version>'
+          if (-not $m) { throw "Version not found in $csproj" }
+          $version = $m.Matches[0].Groups[1].Value.Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid csproj Version '$version' (expected X.Y.Z)" }
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
+              throw "Invalid tag name '$($env:REF_NAME)' (expected vX.Y.Z)"
+            }
+            $tagVersion = $env:REF_NAME.Substring(1)
+            if ($tagVersion -ne $version) {
+              throw "Tag '$($env:REF_NAME)' does not match csproj Version '$version'"
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$version"
+
+      - name: Restore locked dependencies
+        shell: pwsh
+        run: dotnet restore src/CryptoRtdXll/CryptoRtdXll.csproj --locked-mode --nologo
 
       - name: Build XLL (Release)
         shell: pwsh
-        run: dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release --nologo
+        run: dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release --no-restore --nologo
 
       - name: Verify packed XLL output
         shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $files = @(
-            'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll',
-            'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll-packed.xll'
+            @{ Path = 'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll'; Machine = 0x8664 },
+            @{ Path = 'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll-packed.xll'; Machine = 0x14c }
+          )
+          $required = @(
+            'CRYPTORTDXLL', 'BINANCE.NET', 'CRYPTOEXCHANGE.NET', 'NEWTONSOFT.JSON',
+            'WEBSOCKET4NET', 'SUPERSOCKET.CLIENTENGINE', 'NLOG'
           )
           foreach ($f in $files) {
-            if (-not (Test-Path -LiteralPath $f)) { throw "missing packed XLL: $f" }
-            Write-Host ("OK " + $f + " (" + (Get-Item -LiteralPath $f).Length + " bytes)")
+            $path = $f.Path
+            if (-not (Test-Path -LiteralPath $path)) { throw "missing packed XLL: $path" }
+            $bytes = [IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "not a PE file: $path" }
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+            if ($machine -ne $f.Machine) { throw ("unexpected PE machine 0x{0:X} for {1} (expected 0x{2:X})" -f $machine, $path, $f.Machine) }
+            $text = [Text.Encoding]::ASCII.GetString($bytes)
+            foreach ($name in $required) {
+              if ($text -notmatch ('packed:' + [Regex]::Escape($name))) {
+                throw "packed resource 'packed:$name' missing in $path"
+              }
+            }
+            Write-Host ("OK $path machine=0x{0:X} size={1}" -f $machine, $bytes.Length)
           }
-          $bytes = [IO.File]::ReadAllBytes('src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll')
-          $text = [Text.Encoding]::ASCII.GetString($bytes)
-          if ($text -notmatch 'packed:CRYPTORTDXLL') {
-            throw "XLL was not packed with the managed add-in (check Pack=true in CryptoRtdXll.dna)"
+          $managed = 'src/CryptoRtdXll/bin/Release/net48/CryptoRtdXll.dll'
+          $asm = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $managed).Path)
+          $expected = [Version]($env:EXPECTED_VERSION + '.0')
+          if ($asm.Version -ne $expected -and $asm.Version -ne [Version]$env:EXPECTED_VERSION) {
+            throw "assembly version $($asm.Version) does not match expected $expected"
           }
-
-      - name: Determine version
-        id: version
-        shell: pwsh
-        run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $v = "${{ github.ref_name }}".TrimStart('v')
-          } else {
-            $v = "dev"
-          }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          Write-Host "version=$v"
+          Write-Host "OK assembly version $($asm.Version)"
 
       - name: Install Inno Setup
         shell: pwsh
@@ -62,7 +103,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             Write-Host "innosetup install attempt $attempt/3"
-            choco install innosetup -y --no-progress
+            choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
             if ($LASTEXITCODE -eq 0) { Write-Host "innosetup installed"; exit 0 }
             Write-Host "innosetup install failed (exit $LASTEXITCODE)"
             if ($attempt -lt 3) { Start-Sleep -Seconds 20 }
@@ -71,8 +112,11 @@ jobs:
 
       - name: Build installer and stage artifacts
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $ver = "${{ steps.version.outputs.version }}"
+          $ver = $env:VERSION
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "invalid version '$ver'" }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
           if (-not (Test-Path -LiteralPath $iscc)) { throw "ISCC.exe not found" }
@@ -81,6 +125,10 @@ jobs:
 
           $exe = "installer\output\CryptoRtdSetup-$ver.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "installer was not produced: $exe" }
+          $productVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          if ($productVersion -ne $ver) { throw "installer ProductVersion '$productVersion' != '$ver'" }
+          $fileVersion = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+          if ([string]::IsNullOrWhiteSpace($fileVersion)) { throw "installer FileVersion is empty" }
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath $exe -Destination dist
@@ -91,20 +139,20 @@ jobs:
           Copy-Item -LiteralPath 'samples\CryptoRtd-Sample.xlsx' -Destination dist
           Copy-Item -LiteralPath 'README.md' -Destination dist
           Copy-Item -LiteralPath 'LICENSE' -Destination dist
+          Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.md' -Destination dist
+
+          # SHA256SUMS.txt (excluding itself) for release integrity verification.
+          $sums = Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value $sums -Encoding ascii
           Get-ChildItem dist | Format-Table Name, Length -AutoSize
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: crypto-rtd-xll
-          path: dist/*
-          if-no-files-found: error
-
-      - name: Upload release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets
           path: dist/*
           if-no-files-found: error
 
@@ -112,18 +160,26 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-assets
+          name: crypto-rtd-xll
           path: dist
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/*
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
