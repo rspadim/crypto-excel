@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -75,7 +75,7 @@ namespace CryptoExchange.Net.Implementation
         public event Action OnOpen
         {
             add => openhandlers.Add(value);
-            remove => closehandlers.Remove(value);
+            remove => openhandlers.Remove(value);
         }
 
         protected static void Handle(List<Action> handlers)
@@ -104,7 +104,7 @@ namespace CryptoExchange.Net.Implementation
                     var handler = new EventHandler((o, a) => evnt.Set());
                     socket.Closed += handler;
                     socket.Close();
-                    bool triggered = evnt.WaitOne(3000);
+                    bool triggered = evnt.WaitOne(1500);
                     socket.Closed -= handler;
 
                     if (!triggered)
@@ -126,20 +126,39 @@ namespace CryptoExchange.Net.Implementation
             {
                 lock (socketLock)
                 {
+                    var sock = socket;
+                    if (sock == null)
+                        return false;
                     log.Write(LogVerbosity.Debug, "Connecting websocket");
                     ManualResetEvent evnt = new ManualResetEvent(false);
                     var handler = new EventHandler((o, a) => evnt.Set());
-                    socket.Opened += handler;
-                    socket.Closed += handler;
-                    socket.Open();
-                    evnt.WaitOne();
-                    socket.Opened -= handler;
-                    socket.Closed -= handler;
-                    var connected = socket.State == WebSocketState.Open;
+                    sock.Opened += handler;
+                    sock.Closed += handler;
+                    try
+                    {
+                        sock.Open();
+                        if (!evnt.WaitOne(10000))
+                        {
+                            log.Write(LogVerbosity.Warning, "Websocket connection timed out after 10s");
+                            try { sock.Close(); } catch { }
+                            return false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Write(LogVerbosity.Warning, "Websocket connect failed: " + ex.Message);
+                        return false;
+                    }
+                    finally
+                    {
+                        try { sock.Opened -= handler; } catch { }
+                        try { sock.Closed -= handler; } catch { }
+                    }
+                    var connected = sock.State == WebSocketState.Open;
                     if (connected)
                         log.Write(LogVerbosity.Debug, "Websocket connected");
                     else
-                        log.Write(LogVerbosity.Debug, "Websocket connection failed, state: " + socket.State);
+                        log.Write(LogVerbosity.Debug, "Websocket connection failed, state: " + sock.State);
                     return connected;
                 }
             }).ConfigureAwait(false);

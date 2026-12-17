@@ -1,4 +1,4 @@
-﻿using Binance.Net.Converters;
+using Binance.Net.Converters;
 using Binance.Net.Objects;
 using Newtonsoft.Json;
 using System;
@@ -29,6 +29,7 @@ namespace Binance.Net
         private TimeSpan reconnectInterval;
 
         private readonly List<BinanceStream> sockets = new List<BinanceStream>();
+        private bool disposed;
 
         private int lastStreamId;
         private readonly object streamIdLock = new object();
@@ -122,7 +123,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToKlineStreamAsync(string[] symbols, KlineInterval interval, Action<BinanceStreamKlineData> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLower() + KlineStreamEndpoint + "_" + JsonConvert.SerializeObject(interval, new KlineIntervalConverter(false))).ToArray();
+            symbols = symbols.Select(a => a.ToLowerInvariant() + KlineStreamEndpoint + "_" + JsonConvert.SerializeObject(interval, new KlineIntervalConverter(false))).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -156,7 +157,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToDepthStreamAsync(string[] symbols, Action<BinanceStreamDepth> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLower() + DepthStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => a.ToLowerInvariant() + DepthStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -190,7 +191,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToAggregatedTradesStreamAsync(string[] symbols, Action<BinanceStreamAggregatedTrade> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLower() + AggregatedTradesStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => a.ToLowerInvariant() + AggregatedTradesStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -224,7 +225,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToTradesStreamAsync(string[] symbols, Action<BinanceStreamTrade> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLower() + TradesStreamEndpoint).ToArray();
+            symbols = symbols.Select(a => a.ToLowerInvariant() + TradesStreamEndpoint).ToArray();
             return await SubscribeCombined(String.Join("/", symbols), onMessage).ConfigureAwait(false);
         }
 
@@ -243,7 +244,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToSymbolTickerAsync(string symbol, Action<BinanceStreamTick> onMessage)
         {
-            symbol = symbol.ToLower();
+            symbol = symbol.ToLowerInvariant();
             return await Subscribe(baseWebsocketAddress + symbol + SymbolTickerStreamEndpoint, onMessage).ConfigureAwait(false);
         }
 
@@ -299,7 +300,7 @@ namespace Binance.Net
         /// using the <see cref="UnsubscribeFromStream(BinanceStreamSubscription)"/> method</returns>
         public async Task<CallResult<BinanceStreamSubscription>> SubscribeToPartialBookDepthStreamAsync(string[] symbols, int levels, Action<BinanceStreamOrderBook> onMessage)
         {
-            symbols = symbols.Select(a => a.ToLower() + PartialBookDepthStreamEndpoint + levels).ToArray();
+            symbols = symbols.Select(a => a.ToLowerInvariant() + PartialBookDepthStreamEndpoint + levels).ToArray();
             var socketResult = await CreateSocket(baseWebsocketCombinedAddress + "stream?streams=" + String.Join("/", symbols)).ConfigureAwait(false);
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
@@ -351,8 +352,30 @@ namespace Binance.Net
         /// <param name="streamSubscription">The stream subscription received by subscribing</param>
         public void UnsubscribeFromStream(BinanceStreamSubscription streamSubscription)
         {
+            if (streamSubscription == null)
+                return;
+            BinanceStream target;
             lock (sockets)
-                sockets.SingleOrDefault(s => s.StreamResult.StreamId == streamSubscription.StreamId)?.Close().Wait();
+            {
+                target = sockets.SingleOrDefault(s => s.StreamResult.StreamId == streamSubscription.StreamId);
+                if (target != null)
+                {
+                    target.TryReconnect = false;
+                    sockets.Remove(target);
+                }
+            }
+            if (target != null)
+            {
+                Task.Run(async () =>
+                {
+                    try { await target.Socket.Close().ConfigureAwait(false); }
+                    catch { }
+                    finally
+                    {
+                        try { target.Socket.Dispose(); } catch { }
+                    }
+                });
+            }
         }
 
         /// <summary>
@@ -360,8 +383,7 @@ namespace Binance.Net
         /// </summary>
         public void UnsubscribeAllStreams()
         {
-            lock (sockets)
-                sockets.ToList().ForEach(s => s.Close().Wait());
+            Dispose();
         }
 
         /// <summary>
@@ -370,8 +392,19 @@ namespace Binance.Net
         public override void Dispose()
         {
             log.Write(LogVerbosity.Info, "Disposing socket client, closing sockets");
+            List<BinanceStream> list;
             lock (sockets)
-                sockets.ToList().ForEach(s => s.Socket.Close());
+            {
+                disposed = true;
+                list = sockets.ToList();
+                sockets.Clear();
+            }
+            foreach (var s in list)
+            {
+                try { s.TryReconnect = false; } catch { }
+                try { s.Socket?.Dispose(); } catch { }
+                try { s.StreamResult?.InvokeClosed(); } catch { }
+            }
         }
 
         private async Task<CallResult<BinanceStreamSubscription>> Subscribe<T>(string url, Action<T> onMessage) where T: class
@@ -449,6 +482,11 @@ namespace Binance.Net
         {
             try
             {
+                lock (sockets)
+                {
+                    if (disposed)
+                        return new CallResult<BinanceStream>(null, new CantConnectError());
+                }
                 var socket = SocketFactory.CreateWebsocket(log, url);
                 var socketObject = new BinanceStream() { Socket = socket, StreamResult = new BinanceStreamSubscription() { StreamId = NextStreamId() } };
                 socket.SetEnabledSslProtocols(protocols);
@@ -463,13 +501,27 @@ namespace Binance.Net
                 if (!connected)
                 {
                     log.Write(LogVerbosity.Error, "Couldn't open socket stream");
+                    try { socket.Dispose(); } catch { }
                     return new CallResult<BinanceStream>(null, new CantConnectError());
                 }
 
                 log.Write(LogVerbosity.Debug, "Socket connection established");
 
+                bool rejected = false;
                 lock (sockets)
-                    sockets.Add(socketObject);
+                {
+                    if (disposed)
+                        rejected = true;
+                    else
+                        sockets.Add(socketObject);
+                }
+                if (rejected)
+                {
+                    try { socketObject.TryReconnect = false; } catch { }
+                    try { socket.Dispose(); } catch { }
+                    log.Write(LogVerbosity.Info, "Socket client disposed while connecting; socket closed");
+                    return new CallResult<BinanceStream>(null, new CantConnectError());
+                }
                 return new CallResult<BinanceStream>(socketObject, null);
             }
             catch (Exception e)
@@ -501,23 +553,40 @@ namespace Binance.Net
         private void Socket_OnClose(object sender)
         {
             var con = (BinanceStream)sender;
-            if (reconnectBehaviour == ReconnectBehaviour.AutoReconnect && con.TryReconnect)
+            bool isDisposed;
+            lock (sockets)
+                isDisposed = disposed;
+            if (!isDisposed && reconnectBehaviour == ReconnectBehaviour.AutoReconnect && con.TryReconnect)
             {
                 log.Write(LogVerbosity.Info, "Connection lost, going to try to reconnect");
                 Task.Run(() =>
                 {
                     Thread.Sleep((int)Math.Round(reconnectInterval.TotalMilliseconds));
-                    if (con.Socket.Connect().Result)
-                        log.Write(LogVerbosity.Info, "Reconnected");
+                    lock (sockets)
+                    {
+                        if (disposed || !con.TryReconnect)
+                            return;
+                    }
+                    try
+                    {
+                        if (con.Socket.Connect().Result && !disposed)
+                            log.Write(LogVerbosity.Info, "Reconnected");
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Write(LogVerbosity.Debug, "Reconnect attempt failed: " + ex.Message);
+                    }
                 });
             }
             else
             {
                 log.Write(LogVerbosity.Info, "Socket closed");
-                con.StreamResult.InvokeClosed();
-                con.Socket.Dispose();
+                try { con.StreamResult.InvokeClosed(); } catch { }
                 lock (sockets)
+                {
                     sockets.Remove(con);
+                }
+                try { con.Socket.Dispose(); } catch { }
             }
         }
 

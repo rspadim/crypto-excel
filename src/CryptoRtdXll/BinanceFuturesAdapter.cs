@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using NLog;
@@ -13,7 +14,7 @@ namespace CryptoRtd
     /// futures streams via raw WebSockets.
     ///
     /// USDⓈ-M streams are split by Binance into routed endpoints:
-    ///   /public  -> depth (<symbol>@depth10)
+    ///   /public  -> depth (<symbol>@depth10) and bookTicker (<symbol>@bookTicker)
     ///   /market  -> ticker, aggTrade, kline, markPrice
     /// Legacy root URLs only deliver /public streams since Apr/2026.
     /// COIN-M still uses the single wss://dstream.binance.com/ws/ endpoint.
@@ -40,14 +41,55 @@ namespace CryptoRtd
             "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"
         };
 
-        static readonly HashSet<string> MarkFields = new HashSet<string>
+        static readonly HashSet<string> TickerFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "SYMBOL", "LAST", "LAST_SIZE", "OPEN", "HIGH", "LOW", "VOL", "QUOTE_VOL", "VWAP",
+            "PRICE_CHANGE", "PRICE%", "TRADES", "FIRST_ID", "LAST_ID", "OPEN_TIME", "CLOSE_TIME"
+        };
+
+        static readonly HashSet<string> BookFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "BID", "BID_SIZE", "ASK", "ASK_SIZE", "SPREAD"
+        };
+
+        static readonly HashSet<string> MarkFields = new HashSet<string>(StringComparer.Ordinal)
         {
             "MARK_PRICE", "INDEX_PRICE", "FUNDING_RATE", "NEXT_FUNDING_TIME", "SETTLE_PRICE"
         };
 
+        static readonly HashSet<string> DepthFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "BID_DEPTH", "ASK_DEPTH", "BID_DEPTH_SIZE", "ASK_DEPTH_SIZE"
+        };
+
+        static readonly HashSet<string> CandleFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "SYMBOL", "EVENT", "EVENT_TIME", "FIRST_ID", "LAST_ID", "OPEN_TIME", "CLOSE_TIME",
+            "OPEN", "HIGH", "LOW", "CLOSE", "FINAL", "INTERVAL", "TRADES", "QUOTE_VOL", "VOL",
+            "TAKE_BUY_VOL", "TAKE_BUY_QUOTE_VOL"
+        };
+
+        static readonly HashSet<string> TradeFields = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "SYMBOL", "TRADE_ID", "PRICE", "QUANTITY", "FIRST_ID", "LAST_ID", "TRADE_TIME",
+            "BUYER_IS_MAKER", "EVENT_TIME"
+        };
+
+        sealed class SocketState
+        {
+            public string Key;
+            public string Url;
+            public RawWebSocketClient Client;
+            public readonly HashSet<string> Paths = new HashSet<string>(StringComparer.Ordinal);
+        }
+
         readonly SubscriptionManager _subMgr;
-        readonly Dictionary<string, RawWebSocketClient> _sockets = new Dictionary<string, RawWebSocketClient>();
-        readonly object _socketsLock = new object();
+        readonly object _sync = new object();
+        readonly Dictionary<string, RawWebSocketClient> _sockets = new Dictionary<string, RawWebSocketClient>(StringComparer.Ordinal);
+        readonly Dictionary<string, SocketState> _socketStates = new Dictionary<string, SocketState>(StringComparer.Ordinal);
+        readonly Dictionary<string, int> _pathRefs = new Dictionary<string, int>(StringComparer.Ordinal);
+        readonly Dictionary<string, string> _pathToSocket = new Dictionary<string, string>(StringComparer.Ordinal);
+        volatile bool _stopped;
 
         public BinanceFuturesAdapter(SubscriptionManager subMgr)
         {
@@ -72,6 +114,28 @@ namespace CryptoRtd
             }
         }
 
+        public static bool IsValidField(string origin, string field)
+        {
+            field = field ?? string.Empty;
+            switch (origin)
+            {
+                case BINANCE_FUTURES:
+                case BINANCE_FUTURES_COIN:
+                    return TickerFields.Contains(field) || BookFields.Contains(field) || MarkFields.Contains(field);
+                case BINANCE_FUTURES_DEPTH:
+                case BINANCE_FUTURES_COIN_DEPTH:
+                    return DepthFields.Contains(field);
+                case BINANCE_FUTURES_CANDLE:
+                case BINANCE_FUTURES_COIN_CANDLE:
+                    return CandleFields.Contains(field);
+                case BINANCE_FUTURES_TRADE:
+                case BINANCE_FUTURES_COIN_TRADE:
+                    return TradeFields.Contains(field);
+                default:
+                    return false;
+            }
+        }
+
         static bool IsCoinM(string origin)
         {
             return origin == BINANCE_FUTURES_COIN
@@ -80,13 +144,32 @@ namespace CryptoRtd
                 || origin == BINANCE_FUTURES_COIN_TRADE;
         }
 
+        static string PathOf(string origin, string instrument, string field, int num)
+        {
+            switch (origin)
+            {
+                case BINANCE_FUTURES_DEPTH:
+                case BINANCE_FUTURES_COIN_DEPTH:
+                case BINANCE_FUTURES_CANDLE:
+                case BINANCE_FUTURES_COIN_CANDLE:
+                    return SubscriptionManager.FormatPath(origin, string.Empty, instrument, field, num);
+                default:
+                    return SubscriptionManager.FormatPath(origin, string.Empty, instrument, field);
+            }
+        }
+
         public object Subscribe(string origin, string instrument, string field, int num)
         {
             Log.Debug("Subscribe origin={0} instrument={1} field={2} num={3}", origin, instrument, field, num);
+            if (_stopped) return SubscriptionManager.UninitializedValue;
             bool coin = IsCoinM(origin);
             string symbol = instrument.ToUpperInvariant();
             string lower = symbol.ToLowerInvariant();
+            if (!IsValidField(origin, field))
+                return "ERROR: Unsupported field";
 
+            string key, url;
+            Action<JObject> handler;
             switch (origin)
             {
                 case BINANCE_FUTURES:
@@ -94,16 +177,23 @@ namespace CryptoRtd
                     if (MarkFields.Contains(field))
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
-                        string key = (coin ? "coin" : "usdm") + ":mark:" + symbol;
-                        EnsureSocket(key, baseUrl + lower + "@markPrice@1s",
-                            msg => HandleMarkPrice(origin, symbol, msg));
+                        key = (coin ? "coin" : "usdm") + ":mark:" + symbol;
+                        url = baseUrl + lower + "@markPrice@1s";
+                        handler = msg => HandleMarkPrice(origin, symbol, msg);
+                    }
+                    else if (BookFields.Contains(field))
+                    {
+                        string baseUrl = coin ? CoinmMarket : UsdmPublic;
+                        key = (coin ? "coin" : "usdm") + ":book:" + symbol;
+                        url = baseUrl + lower + "@bookTicker";
+                        handler = msg => HandleBookTicker(origin, symbol, msg);
                     }
                     else
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
-                        string key = (coin ? "coin" : "usdm") + ":ticker:" + symbol;
-                        EnsureSocket(key, baseUrl + lower + "@ticker",
-                            msg => HandleTicker(origin, symbol, msg));
+                        key = (coin ? "coin" : "usdm") + ":ticker:" + symbol;
+                        url = baseUrl + lower + "@ticker";
+                        handler = msg => HandleTicker(origin, symbol, msg);
                     }
                     break;
 
@@ -111,9 +201,9 @@ namespace CryptoRtd
                 case BINANCE_FUTURES_COIN_DEPTH:
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmPublic;
-                        string key = (coin ? "coin" : "usdm") + ":depth:" + symbol;
-                        EnsureSocket(key, baseUrl + lower + "@depth10",
-                            msg => HandleDepth(origin, symbol, msg));
+                        key = (coin ? "coin" : "usdm") + ":depth:" + symbol;
+                        url = baseUrl + lower + "@depth10";
+                        handler = msg => HandleDepth(origin, symbol, msg);
                         break;
                     }
 
@@ -121,11 +211,12 @@ namespace CryptoRtd
                 case BINANCE_FUTURES_COIN_CANDLE:
                     {
                         int interval = num;
-                        if (interval < 0 || interval >= Intervals.Length) interval = 0;
+                        if (interval < 0 || interval >= Intervals.Length)
+                            return "ERROR: Invalid interval (expected 0..14)";
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
-                        string key = (coin ? "coin" : "usdm") + ":kline:" + symbol + ":" + interval;
-                        EnsureSocket(key, baseUrl + lower + "@kline_" + Intervals[interval],
-                            msg => HandleCandle(origin, symbol, interval, msg));
+                        key = (coin ? "coin" : "usdm") + ":kline:" + symbol + ":" + interval;
+                        url = baseUrl + lower + "@kline_" + Intervals[interval];
+                        handler = msg => HandleCandle(origin, symbol, interval, msg);
                         break;
                     }
 
@@ -133,132 +224,302 @@ namespace CryptoRtd
                 case BINANCE_FUTURES_COIN_TRADE:
                     {
                         string baseUrl = coin ? CoinmMarket : UsdmMarket;
-                        string key = (coin ? "coin" : "usdm") + ":aggTrade:" + symbol;
-                        EnsureSocket(key, baseUrl + lower + "@aggTrade",
-                            msg => HandleTrade(origin, symbol, msg));
+                        key = (coin ? "coin" : "usdm") + ":aggTrade:" + symbol;
+                        url = baseUrl + lower + "@aggTrade";
+                        handler = msg => HandleTrade(origin, symbol, msg);
                         break;
                     }
 
                 default:
-                    return "Unsupported origin: " + origin;
+                    return "ERROR: Unsupported origin";
             }
 
-            return SubscriptionManager.UninitializedValue;
-        }
+            string path = PathOf(origin, instrument, field, num);
+            bool launch = false;
+            RawWebSocketClient clientToStart = null;
+            lock (_sync)
+            {
+                if (_stopped) return SubscriptionManager.UninitializedValue;
+                int refs;
+                _pathRefs.TryGetValue(path, out refs);
+                _pathRefs[path] = refs + 1;
 
-        public void Stop()
-        {
-            Log.Info("Stopping Binance futures adapter");
-            List<RawWebSocketClient> list;
-            lock (_socketsLock)
-            {
-                list = new List<RawWebSocketClient>(_sockets.Values);
-                _sockets.Clear();
-            }
-            foreach (var client in list)
-            {
-                try { client.Disconnect(); } catch { }
-            }
-        }
-
-        private void EnsureSocket(string key, string url, Action<JObject> handler)
-        {
-            lock (_socketsLock)
-            {
-                if (_sockets.ContainsKey(key))
+                SocketState state;
+                if (!_socketStates.TryGetValue(key, out state))
                 {
-                    Log.Debug("Futures stream already open key={0}", key);
-                    return;
+                    state = new SocketState { Key = key, Url = url };
+                    state.Client = new RawWebSocketClient(new Uri(url));
+                    var capturedState = state;
+                    state.Client.MessageReceived += (sender, e) =>
+                    {
+                        try
+                        {
+                            if (_stopped) return;
+                            lock (_sync)
+                            {
+                                SocketState current;
+                                if (!_socketStates.TryGetValue(capturedState.Key, out current) || !ReferenceEquals(current, capturedState))
+                                    return;
+                            }
+                            var msg = e.Message as JObject;
+                            if (msg == null) return;
+                            string evt = (string)msg["e"];
+                            if (evt == "error" || msg["code"] != null)
+                            {
+                                Log.Warn("Futures stream error key={0} message={1}",
+                                    capturedState.Key,
+                                    RtdLog.SanitizeOneLine((string)msg["msg"] ?? msg.ToString(), 200));
+                                return;
+                            }
+                            handler(msg);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error(ex, "Error handling futures stream message key={0}", capturedState.Key);
+                        }
+                    };
+                    _socketStates[key] = state;
+                    _sockets[key] = state.Client;
+                    clientToStart = state.Client;
+                    launch = true;
                 }
+                state.Paths.Add(path);
+                _pathToSocket[path] = key;
+            }
 
+            if (launch && clientToStart != null)
+            {
                 Log.Info("Opening futures stream key={0} url={1}", key, url);
-                var client = new RawWebSocketClient(new Uri(url));
-                client.MessageReceived += (sender, e) =>
-                {
-                    try
-                    {
-                        var msg = e.Message as JObject;
-                        if (msg != null) handler(msg);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Error handling futures stream message key={0}", key);
-                    }
-                };
-                _sockets[key] = client;
+                var client = clientToStart;
                 Task.Run(() =>
                 {
                     try { client.Start(); }
                     catch (Exception ex) { Log.Error(ex, "Futures stream failed to start key={0} url={1}", key, url); }
                 });
             }
+
+            return SubscriptionManager.UninitializedValue;
+        }
+
+        public void Unsubscribe(string origin, string instrument, string field, int num)
+        {
+            if (string.IsNullOrEmpty(origin) || string.IsNullOrEmpty(instrument) || string.IsNullOrEmpty(field)) return;
+            string path = PathOf(origin, instrument, field, num);
+            RawWebSocketClient toClose = null;
+            lock (_sync)
+            {
+                int refs;
+                if (!_pathRefs.TryGetValue(path, out refs)) return;
+                if (refs > 1)
+                {
+                    _pathRefs[path] = refs - 1;
+                    return;
+                }
+                _pathRefs.Remove(path);
+                string key;
+                if (_pathToSocket.TryGetValue(path, out key))
+                {
+                    _pathToSocket.Remove(path);
+                    SocketState state;
+                    if (_socketStates.TryGetValue(key, out state))
+                    {
+                        state.Paths.Remove(path);
+                        if (state.Paths.Count == 0)
+                        {
+                            _socketStates.Remove(key);
+                            _sockets.Remove(key);
+                            toClose = state.Client;
+                        }
+                    }
+                }
+            }
+            if (toClose != null)
+            {
+                var client = toClose;
+                Task.Run(() =>
+                {
+                    try { client.ClosePermanently(); }
+                    catch (Exception ex) { Log.Warn(ex, "Futures stream disconnect failed"); }
+                });
+            }
+        }
+
+        public void Stop()
+        {
+            if (_stopped) return;
+            _stopped = true;
+            Log.Info("Stopping Binance futures adapter");
+            List<RawWebSocketClient> list;
+            lock (_sync)
+            {
+                list = _sockets.Values.ToList();
+                _sockets.Clear();
+                _socketStates.Clear();
+                _pathRefs.Clear();
+                _pathToSocket.Clear();
+            }
+            var tasks = new List<Task>();
+            foreach (var client in list)
+            {
+                var c = client;
+                tasks.Add(Task.Run(() =>
+                {
+                    try { c.ClosePermanently(); }
+                    catch (Exception ex) { Log.Warn(ex, "Futures stream stop error"); }
+                }));
+            }
+            try { Task.WaitAll(tasks.ToArray(), 2500); }
+            catch (Exception ex) { Log.Warn(ex, "Futures stop wait error"); }
+        }
+
+        private void Put(string origin, string symbol, string field, object value)
+        {
+            if (_stopped || value == null) return;
+            lock (_subMgr)
+            {
+                _subMgr.Set(SubscriptionManager.FormatPath(origin, string.Empty, symbol, field), value);
+            }
+        }
+
+        private void PutN(string origin, string symbol, string field, int num, object value)
+        {
+            if (_stopped || value == null) return;
+            lock (_subMgr)
+            {
+                _subMgr.Set(SubscriptionManager.FormatPath(origin, string.Empty, symbol, field, num), value);
+            }
+        }
+
+        private void PutDec(string origin, string symbol, string field, JToken token)
+        {
+            decimal v;
+            if (TryDec(token, out v)) Put(origin, symbol, field, v);
+        }
+
+        private void PutLong(string origin, string symbol, string field, JToken token)
+        {
+            long v;
+            if (TryLong(token, out v)) Put(origin, symbol, field, v);
+        }
+
+        private void PutBool(string origin, string symbol, string field, JToken token)
+        {
+            bool v;
+            if (TryBool(token, out v)) Put(origin, symbol, field, v);
+        }
+
+        private void PutTime(string origin, string symbol, string field, JToken token)
+        {
+            DateTime v;
+            if (TryTimeLocal(token, out v)) Put(origin, symbol, field, v);
+        }
+
+        private void PutDecN(string origin, string symbol, string field, int num, JToken token)
+        {
+            decimal v;
+            if (TryDec(token, out v)) PutN(origin, symbol, field, num, v);
+        }
+
+        private void PutLongN(string origin, string symbol, string field, int num, JToken token)
+        {
+            long v;
+            if (TryLong(token, out v)) PutN(origin, symbol, field, num, v);
+        }
+
+        private void PutBoolN(string origin, string symbol, string field, int num, JToken token)
+        {
+            bool v;
+            if (TryBool(token, out v)) PutN(origin, symbol, field, num, v);
+        }
+
+        private void PutTimeN(string origin, string symbol, string field, int num, JToken token)
+        {
+            DateTime v;
+            if (TryTimeLocal(token, out v)) PutN(origin, symbol, field, num, v);
         }
 
         private void HandleTicker(string origin, string symbol, JObject msg)
         {
             if ((string)msg["e"] != "24hrTicker") return;
 
-            decimal bid = Dec(msg["b"]);
-            decimal ask = Dec(msg["a"]);
+            string sym = (string)msg["s"] ?? symbol;
+            Put(origin, symbol, "SYMBOL", sym);
+            PutDec(origin, symbol, "LAST", msg["c"]);
+            PutDec(origin, symbol, "LAST_SIZE", msg["Q"]);
+            PutDec(origin, symbol, "OPEN", msg["o"]);
+            PutDec(origin, symbol, "HIGH", msg["h"]);
+            PutDec(origin, symbol, "LOW", msg["l"]);
+            PutDec(origin, symbol, "VOL", msg["v"]);
+            PutDec(origin, symbol, "QUOTE_VOL", msg["q"]);
+            PutDec(origin, symbol, "VWAP", msg["w"]);
+            PutDec(origin, symbol, "PRICE_CHANGE", msg["p"]);
+            decimal pct;
+            if (TryDec(msg["P"], out pct)) Put(origin, symbol, "PRICE%", pct / 100m);
+            PutLong(origin, symbol, "TRADES", msg["n"]);
+            PutLong(origin, symbol, "FIRST_ID", msg["F"]);
+            PutLong(origin, symbol, "LAST_ID", msg["L"]);
+            PutTime(origin, symbol, "OPEN_TIME", msg["O"]);
+            PutTime(origin, symbol, "CLOSE_TIME", msg["C"]);
+        }
 
-            CacheResult(origin, symbol, "SYMBOL", (string)msg["s"] ?? symbol);
-            CacheResult(origin, symbol, "BID", bid);
-            CacheResult(origin, symbol, "BID_SIZE", Dec(msg["B"]));
-            CacheResult(origin, symbol, "ASK", ask);
-            CacheResult(origin, symbol, "ASK_SIZE", Dec(msg["A"]));
-            CacheResult(origin, symbol, "LAST", Dec(msg["c"]));
-            CacheResult(origin, symbol, "LAST_SIZE", Dec(msg["Q"]));
-            CacheResult(origin, symbol, "OPEN", Dec(msg["o"]));
-            CacheResult(origin, symbol, "HIGH", Dec(msg["h"]));
-            CacheResult(origin, symbol, "LOW", Dec(msg["l"]));
-            CacheResult(origin, symbol, "VOL", Dec(msg["v"]));
-            CacheResult(origin, symbol, "QUOTE_VOL", Dec(msg["q"]));
-            CacheResult(origin, symbol, "VWAP", Dec(msg["w"]));
-            CacheResult(origin, symbol, "PRICE_CHANGE", Dec(msg["p"]));
-            CacheResult(origin, symbol, "PRICE%", Dec(msg["P"]) / 100m);
-            CacheResult(origin, symbol, "TRADES", Long(msg["n"]));
-            CacheResult(origin, symbol, "FIRST_ID", Long(msg["F"]));
-            CacheResult(origin, symbol, "LAST_ID", Long(msg["L"]));
-            CacheResult(origin, symbol, "OPEN_TIME", TimeLocal(msg["O"]));
-            CacheResult(origin, symbol, "CLOSE_TIME", TimeLocal(msg["C"]));
-            CacheResult(origin, symbol, "SPREAD", ask - bid);
+        private void HandleBookTicker(string origin, string symbol, JObject msg)
+        {
+            string ev = (string)msg["e"];
+            if (!string.IsNullOrEmpty(ev) && ev != "bookTicker") return;
+
+            string sym = (string)msg["s"] ?? symbol;
+            Put(origin, symbol, "SYMBOL", sym);
+            decimal bid, ask;
+            bool hasBid = TryDec(msg["b"], out bid);
+            bool hasAsk = TryDec(msg["a"], out ask);
+            if (hasBid) Put(origin, symbol, "BID", bid);
+            if (hasAsk) Put(origin, symbol, "ASK", ask);
+            PutDec(origin, symbol, "BID_SIZE", msg["B"]);
+            PutDec(origin, symbol, "ASK_SIZE", msg["A"]);
+            if (hasBid && hasAsk) Put(origin, symbol, "SPREAD", ask - bid);
         }
 
         private void HandleMarkPrice(string origin, string symbol, JObject msg)
         {
             if ((string)msg["e"] != "markPriceUpdate") return;
 
-            CacheResult(origin, symbol, "MARK_PRICE", Dec(msg["p"]));
-            CacheResult(origin, symbol, "SETTLE_PRICE", Dec(msg["ap"]));
-            CacheResult(origin, symbol, "INDEX_PRICE", Dec(msg["i"]));
-            CacheResult(origin, symbol, "FUNDING_RATE", Dec(msg["r"]));
-            CacheResult(origin, symbol, "NEXT_FUNDING_TIME", TimeLocal(msg["T"]));
+            PutDec(origin, symbol, "MARK_PRICE", msg["p"]);
+            PutDec(origin, symbol, "SETTLE_PRICE", msg["P"]);
+            PutDec(origin, symbol, "INDEX_PRICE", msg["i"]);
+            PutDec(origin, symbol, "FUNDING_RATE", msg["r"]);
+            PutTime(origin, symbol, "NEXT_FUNDING_TIME", msg["T"]);
         }
 
         private void HandleDepth(string origin, string symbol, JObject msg)
         {
             var bids = msg["b"] as JArray;
             var asks = msg["a"] as JArray;
+            int bidCount = bids != null ? Math.Min(bids.Count, 10) : 0;
+            int askCount = asks != null ? Math.Min(asks.Count, 10) : 0;
 
-            if (bids != null)
+            for (int i = 0; i < bidCount; i++)
             {
-                for (int i = 0; i < bids.Count; i++)
-                {
-                    var level = bids[i] as JArray;
-                    if (level == null || level.Count < 2) continue;
-                    CacheResult(origin, symbol, "BID_DEPTH", i, Dec(level[0]));
-                    CacheResult(origin, symbol, "BID_DEPTH_SIZE", i, Dec(level[1]));
-                }
+                var level = bids[i] as JArray;
+                if (level == null || level.Count < 2) continue;
+                PutDecN(origin, symbol, "BID_DEPTH", i, level[0]);
+                PutDecN(origin, symbol, "BID_DEPTH_SIZE", i, level[1]);
             }
-            if (asks != null)
+            for (int i = bidCount; i < 10; i++)
             {
-                for (int i = 0; i < asks.Count; i++)
-                {
-                    var level = asks[i] as JArray;
-                    if (level == null || level.Count < 2) continue;
-                    CacheResult(origin, symbol, "ASK_DEPTH", i, Dec(level[0]));
-                    CacheResult(origin, symbol, "ASK_DEPTH_SIZE", i, Dec(level[1]));
-                }
+                PutN(origin, symbol, "BID_DEPTH", i, SubscriptionManager.UninitializedValue);
+                PutN(origin, symbol, "BID_DEPTH_SIZE", i, SubscriptionManager.UninitializedValue);
+            }
+            for (int i = 0; i < askCount; i++)
+            {
+                var level = asks[i] as JArray;
+                if (level == null || level.Count < 2) continue;
+                PutDecN(origin, symbol, "ASK_DEPTH", i, level[0]);
+                PutDecN(origin, symbol, "ASK_DEPTH_SIZE", i, level[1]);
+            }
+            for (int i = askCount; i < 10; i++)
+            {
+                PutN(origin, symbol, "ASK_DEPTH", i, SubscriptionManager.UninitializedValue);
+                PutN(origin, symbol, "ASK_DEPTH_SIZE", i, SubscriptionManager.UninitializedValue);
             }
         }
 
@@ -268,85 +529,89 @@ namespace CryptoRtd
             var k = msg["k"] as JObject;
             if (k == null) return;
 
-            CacheResult(origin, symbol, "SYMBOL", interval, (string)msg["s"] ?? symbol);
-            CacheResult(origin, symbol, "EVENT", interval, (string)msg["e"]);
-            CacheResult(origin, symbol, "EVENT_TIME", interval, TimeLocal(msg["E"]));
-            CacheResult(origin, symbol, "FIRST_ID", interval, Long(k["f"]));
-            CacheResult(origin, symbol, "LAST_ID", interval, Long(k["L"]));
-            CacheResult(origin, symbol, "OPEN_TIME", interval, TimeLocal(k["t"]));
-            CacheResult(origin, symbol, "CLOSE_TIME", interval, TimeLocal(k["T"]));
-            CacheResult(origin, symbol, "OPEN", interval, Dec(k["o"]));
-            CacheResult(origin, symbol, "HIGH", interval, Dec(k["h"]));
-            CacheResult(origin, symbol, "LOW", interval, Dec(k["l"]));
-            CacheResult(origin, symbol, "CLOSE", interval, Dec(k["c"]));
-            CacheResult(origin, symbol, "FINAL", interval, Bool(k["x"]));
-            CacheResult(origin, symbol, "INTERVAL", interval, (string)k["i"] ?? Intervals[interval]);
-            CacheResult(origin, symbol, "TRADES", interval, Long(k["n"]));
-            CacheResult(origin, symbol, "QUOTE_VOL", interval, Dec(k["q"]));
-            CacheResult(origin, symbol, "VOL", interval, Dec(k["v"]));
-            CacheResult(origin, symbol, "TAKE_BUY_VOL", interval, Dec(k["V"]));
-            CacheResult(origin, symbol, "TAKE_BUY_QUOTE_VOL", interval, Dec(k["Q"]));
+            PutN(origin, symbol, "SYMBOL", interval, (string)msg["s"] ?? symbol);
+            PutN(origin, symbol, "EVENT", interval, (string)msg["e"]);
+            PutTimeN(origin, symbol, "EVENT_TIME", interval, msg["E"]);
+            PutLongN(origin, symbol, "FIRST_ID", interval, k["f"]);
+            PutLongN(origin, symbol, "LAST_ID", interval, k["L"]);
+            PutTimeN(origin, symbol, "OPEN_TIME", interval, k["t"]);
+            PutTimeN(origin, symbol, "CLOSE_TIME", interval, k["T"]);
+            PutDecN(origin, symbol, "OPEN", interval, k["o"]);
+            PutDecN(origin, symbol, "HIGH", interval, k["h"]);
+            PutDecN(origin, symbol, "LOW", interval, k["l"]);
+            PutDecN(origin, symbol, "CLOSE", interval, k["c"]);
+            PutBoolN(origin, symbol, "FINAL", interval, k["x"]);
+            string intervalText = (string)k["i"];
+            if (string.IsNullOrEmpty(intervalText))
+                intervalText = (interval >= 0 && interval < Intervals.Length) ? Intervals[interval] : null;
+            if (!string.IsNullOrEmpty(intervalText))
+                PutN(origin, symbol, "INTERVAL", interval, intervalText);
+            PutLongN(origin, symbol, "TRADES", interval, k["n"]);
+            PutDecN(origin, symbol, "QUOTE_VOL", interval, k["q"]);
+            PutDecN(origin, symbol, "VOL", interval, k["v"]);
+            PutDecN(origin, symbol, "TAKE_BUY_VOL", interval, k["V"]);
+            PutDecN(origin, symbol, "TAKE_BUY_QUOTE_VOL", interval, k["Q"]);
         }
 
         private void HandleTrade(string origin, string symbol, JObject msg)
         {
             if ((string)msg["e"] != "aggTrade") return;
 
-            CacheResult(origin, symbol, "SYMBOL", (string)msg["s"] ?? symbol);
-            CacheResult(origin, symbol, "TRADE_ID", Long(msg["a"]));
-            CacheResult(origin, symbol, "PRICE", Dec(msg["p"]));
-            CacheResult(origin, symbol, "QUANTITY", Dec(msg["q"]));
-            CacheResult(origin, symbol, "FIRST_ID", Long(msg["f"]));
-            CacheResult(origin, symbol, "LAST_ID", Long(msg["l"]));
-            CacheResult(origin, symbol, "TRADE_TIME", TimeLocal(msg["T"]));
-            CacheResult(origin, symbol, "BUYER_IS_MAKER", Bool(msg["m"]));
-            CacheResult(origin, symbol, "EVENT_TIME", TimeLocal(msg["E"]));
+            Put(origin, symbol, "SYMBOL", (string)msg["s"] ?? symbol);
+            PutLong(origin, symbol, "TRADE_ID", msg["a"]);
+            PutDec(origin, symbol, "PRICE", msg["p"]);
+            PutDec(origin, symbol, "QUANTITY", msg["q"]);
+            PutLong(origin, symbol, "FIRST_ID", msg["f"]);
+            PutLong(origin, symbol, "LAST_ID", msg["l"]);
+            PutTime(origin, symbol, "TRADE_TIME", msg["T"]);
+            PutBool(origin, symbol, "BUYER_IS_MAKER", msg["m"]);
+            PutTime(origin, symbol, "EVENT_TIME", msg["E"]);
         }
 
-        private void CacheResult(string origin, string instrument, string field, object value)
+        private static bool TryDec(JToken token, out decimal value)
         {
-            lock (_subMgr)
-            {
-                _subMgr.Set(SubscriptionManager.FormatPath(origin, string.Empty, instrument, field), value);
-            }
-        }
-
-        private void CacheResult(string origin, string instrument, string field, int num, object value)
-        {
-            lock (_subMgr)
-            {
-                _subMgr.Set(SubscriptionManager.FormatPath(origin, string.Empty, instrument, field, num), value);
-            }
-        }
-
-        private static decimal Dec(JToken token)
-        {
-            if (token == null || token.Type == JTokenType.Null) return 0m;
-            decimal value;
-            return decimal.TryParse(token.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out value) ? value : 0m;
-        }
-
-        private static long Long(JToken token)
-        {
-            if (token == null || token.Type == JTokenType.Null) return 0L;
-            long value;
-            return long.TryParse(token.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out value) ? value : 0L;
-        }
-
-        private static bool Bool(JToken token)
-        {
+            value = 0m;
             if (token == null || token.Type == JTokenType.Null) return false;
-            bool value;
-            return bool.TryParse(token.ToString(), out value) && value;
+            if (token.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)token)) return false;
+            return decimal.TryParse(token.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
 
-        private static DateTime TimeLocal(JToken token)
+        private static bool TryLong(JToken token, out long value)
         {
-            if (token == null || token.Type == JTokenType.Null) return DateTime.MinValue;
+            value = 0L;
+            if (token == null || token.Type == JTokenType.Null) return false;
+            if (token.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)token)) return false;
+            return long.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryBool(JToken token, out bool value)
+        {
+            value = false;
+            if (token == null || token.Type == JTokenType.Null) return false;
+            if (token.Type == JTokenType.Boolean)
+            {
+                value = (bool)token;
+                return true;
+            }
+            if (token.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)token)) return false;
+            return bool.TryParse(token.ToString(), out value);
+        }
+
+        private static bool TryTimeLocal(JToken token, out DateTime value)
+        {
+            value = default(DateTime);
             long ms;
-            if (!long.TryParse(token.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out ms))
-                return DateTime.MinValue;
-            return DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+            if (!TryLong(token, out ms)) return false;
+            if (ms <= 0) return false;
+            try
+            {
+                value = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 }

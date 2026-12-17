@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -254,7 +254,7 @@ namespace CryptoExchange.Net
                 var d = properties.SingleOrDefault(p => p == token.Key);
                 if (d == null)
                 {
-                    d = properties.SingleOrDefault(p => p.ToLower() == token.Key.ToLower());
+                    d = properties.SingleOrDefault(p => p.ToLowerInvariant() == token.Key.ToLowerInvariant());
                     if (d == null && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Dictionary<,>)))
                     {
                         log.Write(LogVerbosity.Warning, $"Didn't find property `{token.Key}` in object of type `{type.Name}`");
@@ -293,7 +293,7 @@ namespace CryptoExchange.Net
                 var attr = prop.GetCustomAttributes(typeof(JsonPropertyAttribute), false).FirstOrDefault();
                 if (attr == null)
                 {
-                    if (prop.Name.ToLower() == name.ToLower())
+                    if (prop.Name.ToLowerInvariant() == name.ToLowerInvariant())
                         return prop;
                 }
                 else

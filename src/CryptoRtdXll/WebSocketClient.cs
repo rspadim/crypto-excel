@@ -25,128 +25,284 @@ namespace CryptoRtd
     public abstract class WebSocketClientBase
     {
         protected static readonly ILogger Log = RtdLog.For("WebSocket");
-        static readonly Random _random = new Random();
-        readonly EventWaitHandle _waitHandle;
+        const int MaxMessageBytes = 4 * 1024 * 1024;
+        const int ReceiveBufferBytes = 64 * 1024;
+
+        readonly object _stateLock = new object();
+        readonly object _randomLock = new object();
+        readonly Random _random = new Random(Guid.NewGuid().GetHashCode());
+        readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
         protected readonly Uri _endpoint;
         protected ClientWebSocket _socket;
-        protected readonly CancellationTokenSource _cancellationTokenSource;
+        protected CancellationTokenSource _cancellationTokenSource;
         Thread _receiveThread;
+        volatile bool _running;
+        volatile bool _closed;
+        int _session;
 
         protected WebSocketClientBase(Uri endpoint)
         {
-            _waitHandle = new AutoResetEvent(false);
             _endpoint = endpoint;
-            _socket = new ClientWebSocket();
-            _cancellationTokenSource = new CancellationTokenSource();
         }
 
+        public bool IsRunning { get { return _running; } }
+
+        /// <summary>
+        /// Starts the receive loop in a background thread and returns immediately.
+        /// Idempotent while the thread is alive. Safe to call again after Disconnect().
+        /// </summary>
         public void Start()
         {
-            lock (_cancellationTokenSource)
+            lock (_stateLock)
             {
-                if (_receiveThread == null)
-                {
-                    _receiveThread = new Thread(() =>
-                    {
-                        var cancellationToken = _cancellationTokenSource.Token;
-
-                        while (!cancellationToken.IsCancellationRequested)
-                        {
-                            _waitHandle.Reset();
-                            try
-                            {
-                                ReceiveLoop().Wait(cancellationToken);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
-                                break;
-                            }
-                            catch (Exception ex)
-                            {
-                                if (cancellationToken.IsCancellationRequested)
-                                {
-                                    Log.Info("WebSocket receive loop stopped endpoint={0}", _endpoint);
-                                    break;
-                                }
-                                int delaySeconds = 2 * _random.Next(1, 5);
-                                Log.Error(ex, "WebSocket receive loop failed endpoint={0}; retrying in {1}s",
-                                    _endpoint, delaySeconds);
-                                Thread.Sleep(TimeSpan.FromSeconds(delaySeconds));
-                            }
-                        }
-                    });
-                }
-                _receiveThread.IsBackground = true;
-                _receiveThread.Start();
+                if (_closed)
+                    return;
+                if (_receiveThread != null && _receiveThread.IsAlive)
+                    return;
+                try { _cancellationTokenSource?.Dispose(); } catch { }
+                try { _socket?.Dispose(); } catch { }
+                var cts = new CancellationTokenSource();
+                _cancellationTokenSource = cts;
+                _socket = new ClientWebSocket();
+                _running = true;
+                int session = ++_session;
+                var thread = new Thread(() => RunSession(session, cts));
+                _receiveThread = thread;
+                thread.IsBackground = true;
+                thread.Start();
             }
-            _waitHandle.WaitOne();
         }
 
-        async Task ReceiveLoop()
+        bool IsSessionActive(int session)
         {
-            await EnsureConnection();
-            _waitHandle.Set();
+            return _running && Volatile.Read(ref _session) == session;
+        }
 
-            using (var memStream = new MemoryStream(1024 * 1024))
+        int NextBackoffMilliseconds()
+        {
+            lock (_randomLock)
             {
-                var buffer = new ArraySegment<byte>(new byte[100 * 1024]);
+                return 2000 * _random.Next(1, 5);
+            }
+        }
 
-                while (_socket.State == WebSocketState.Open)
+        void RunSession(int session, CancellationTokenSource cts)
+        {
+            var token = cts.Token;
+            while (!token.IsCancellationRequested && IsSessionActive(session))
+            {
+                try
                 {
-                    var result = await _socket.ReceiveAsync(buffer, _cancellationTokenSource.Token);
-
-                    if (result.CloseStatus.HasValue)
+                    ReceiveLoop(session, cts).Wait(token);
+                }
+                catch (OperationCanceledException)
+                {
+                    Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
+                    break;
+                }
+                catch (AggregateException ae)
+                {
+                    if (token.IsCancellationRequested || !IsSessionActive(session) ||
+                        ae.InnerExceptions.All(e => e is OperationCanceledException || e is ObjectDisposedException))
                     {
-                        Log.Info("WebSocket closed by remote endpoint={0} status={1} description={2}",
-                            _endpoint, result.CloseStatus.Value, result.CloseStatusDescription);
+                        Log.Info("WebSocket receive loop canceled endpoint={0}", _endpoint);
                         break;
                     }
+                    int delayMs = NextBackoffMilliseconds();
+                    Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
+                        _endpoint, RtdLog.ErrorText(ae), delayMs);
+                    if (token.WaitHandle.WaitOne(delayMs))
+                        break;
+                    continue;
+                }
+                catch (ObjectDisposedException)
+                {
+                    if (!IsSessionActive(session) || token.IsCancellationRequested)
+                        break;
+                    int delayMs = NextBackoffMilliseconds();
+                    if (token.WaitHandle.WaitOne(delayMs))
+                        break;
+                    continue;
+                }
+                catch (Exception ex)
+                {
+                    if (token.IsCancellationRequested || !IsSessionActive(session))
+                    {
+                        Log.Info("WebSocket receive loop stopped endpoint={0}", _endpoint);
+                        break;
+                    }
+                    int delayMs = NextBackoffMilliseconds();
+                    Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
+                        _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
+                    if (token.WaitHandle.WaitOne(delayMs))
+                        break;
+                    continue;
+                }
+
+                // Normal close from remote: retry with backoff instead of tight loop.
+                if (!token.IsCancellationRequested && IsSessionActive(session))
+                {
+                    int delayMs = NextBackoffMilliseconds();
+                    Log.Info("WebSocket closed endpoint={0}; reconnecting in {1}ms", _endpoint, delayMs);
+                    if (token.WaitHandle.WaitOne(delayMs))
+                        break;
+                }
+            }
+            Log.Info("WebSocket session ended endpoint={0}", _endpoint);
+        }
+
+        async Task ReceiveLoop(int session, CancellationTokenSource cts)
+        {
+            var token = cts.Token;
+            while (!token.IsCancellationRequested && IsSessionActive(session))
+            {
+                try
+                {
+                    await EnsureConnection(session, token).ConfigureAwait(false);
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    if (token.IsCancellationRequested || !IsSessionActive(session))
+                        throw new OperationCanceledException(token);
+                    int delayMs = NextBackoffMilliseconds();
+                    Log.Warn("WebSocket connection failed endpoint={0}: {1}; retrying in {2}ms",
+                        _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
+                    if (token.WaitHandle.WaitOne(delayMs))
+                        throw new OperationCanceledException(token);
+                }
+            }
+            if (!IsSessionActive(session) || token.IsCancellationRequested)
+                throw new OperationCanceledException(token);
+
+            ClientWebSocket socket;
+            lock (_stateLock)
+            {
+                socket = _socket;
+            }
+            if (socket == null)
+                throw new OperationCanceledException(token);
+
+            using (var memStream = new MemoryStream(1024 * 100))
+            {
+                var buffer = new ArraySegment<byte>(new byte[ReceiveBufferBytes]);
+
+                while (socket.State == WebSocketState.Open && !token.IsCancellationRequested && IsSessionActive(session))
+                {
+                    var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+
+                    if (result.MessageType == WebSocketMessageType.Close || result.CloseStatus.HasValue)
+                    {
+                        Log.Info("WebSocket closed by remote endpoint={0} status={1} description={2}",
+                            _endpoint, result.CloseStatus.HasValue ? result.CloseStatus.Value.ToString() : "<none>",
+                            RtdLog.SanitizeOneLine(result.CloseStatusDescription ?? string.Empty, 200));
+                        break;
+                    }
+
+                    if (memStream.Length + result.Count > MaxMessageBytes)
+                        throw new InvalidOperationException("WebSocket message exceeded max size " + MaxMessageBytes + " bytes");
 
                     memStream.Write(buffer.Array, buffer.Offset, result.Count);
                     if (result.EndOfMessage)
                     {
-                        long pos = memStream.Position;
-                        memStream.Seek(0, SeekOrigin.Begin);
-                        var str = Encoding.UTF8.GetString(memStream.ToArray(), 0, (int)pos);
-                        OnMessage(str);
+                        var bytes = memStream.ToArray();
+                        memStream.SetLength(0);
+                        var str = Encoding.UTF8.GetString(bytes);
+                        if (IsSessionActive(session) && !token.IsCancellationRequested)
+                            OnMessage(str);
                     }
                 }
             }
         }
 
-        protected virtual async Task EnsureConnection()
+        protected virtual async Task EnsureConnection(int session, CancellationToken token)
         {
             Log.Info("WebSocket connecting endpoint={0}", _endpoint);
-            _socket = new ClientWebSocket();
-            await _socket.ConnectAsync(_endpoint, _cancellationTokenSource.Token);
+            ClientWebSocket oldSocket;
+            lock (_stateLock)
+            {
+                oldSocket = _socket;
+            }
+            if (oldSocket != null)
+            {
+                try { oldSocket.Dispose(); } catch { }
+            }
+            var socket = new ClientWebSocket();
+            lock (_stateLock)
+            {
+                if (!IsSessionActive(session))
+                {
+                    socket.Dispose();
+                    throw new OperationCanceledException(token);
+                }
+                _socket = socket;
+            }
+            try
+            {
+                await socket.ConnectAsync(_endpoint, token).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { socket.Dispose(); } catch { }
+                throw;
+            }
+            if (!IsSessionActive(session) || token.IsCancellationRequested)
+            {
+                try { socket.Abort(); } catch { }
+                throw new OperationCanceledException(token);
+            }
             Log.Info("WebSocket connected endpoint={0}", _endpoint);
-            await ResubscribeInstruments();
+            await ResubscribeInstruments().ConfigureAwait(false);
             Log.Info("WebSocket resubscribed endpoint={0}", _endpoint);
             FireSocketReconnected();
         }
 
         protected abstract Task ResubscribeInstruments();
 
+        /// <summary>Permanently closes this client; Start() becomes a no-op afterwards.</summary>
+        public void ClosePermanently()
+        {
+            _closed = true;
+            Disconnect();
+        }
+
         public void Disconnect()
         {
             Log.Info("WebSocket disconnecting endpoint={0}", _endpoint);
-            try { _cancellationTokenSource.Cancel(); } catch { }
-            try
+            CancellationTokenSource cts;
+            ClientWebSocket socket;
+            Thread thread;
+            lock (_stateLock)
             {
-                var socket = _socket;
-                if (socket != null) socket.Abort();
+                _running = false;
+                cts = _cancellationTokenSource;
+                socket = _socket;
+                thread = _receiveThread;
             }
-            catch { }
-            lock (_cancellationTokenSource)
+            try { cts?.Cancel(); } catch { }
+            try { socket?.Abort(); } catch { }
+            try { socket?.Dispose(); } catch { }
+            if (thread != null && thread != Thread.CurrentThread)
             {
-                var thread = _receiveThread;
-                _receiveThread = null;
-                if (thread != null && thread != Thread.CurrentThread)
-                {
-                    if (!thread.Join(1500))
-                        Log.Warn("WebSocket receive thread did not stop within 1.5s endpoint={0}", _endpoint);
-                }
+                if (!thread.Join(1500))
+                    Log.Warn("WebSocket receive thread did not stop within 1.5s endpoint={0}", _endpoint);
+            }
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_receiveThread, thread) && (thread == null || !thread.IsAlive))
+                    _receiveThread = null;
+                if (ReferenceEquals(_socket, socket))
+                    _socket = null;
+                if (ReferenceEquals(_cancellationTokenSource, cts) && (thread == null || !thread.IsAlive))
+                    _cancellationTokenSource = null;
+            }
+            if (thread == null || !thread.IsAlive)
+            {
+                try { cts?.Dispose(); } catch { }
             }
         }
 
@@ -155,19 +311,35 @@ namespace CryptoRtd
 
         protected void FireMessageReceived(WebSocketMessageEventArgs e)
         {
+            if (!_running) return;
             EventHandler<WebSocketMessageEventArgs> h = this.MessageReceived;
             if (h != null)
             {
-                h.Invoke(this, e);
+                foreach (EventHandler<WebSocketMessageEventArgs> d in h.GetInvocationList())
+                {
+                    try { d.Invoke(this, e); }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "WebSocket message handler failed endpoint={0}", _endpoint);
+                    }
+                }
             }
         }
 
         protected void FireSocketReconnected()
         {
+            if (!_running) return;
             EventHandler h = this.SocketReconnected;
             if (h != null)
             {
-                h.Invoke(this, EventArgs.Empty);
+                foreach (EventHandler d in h.GetInvocationList())
+                {
+                    try { d.Invoke(this, EventArgs.Empty); }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "WebSocket reconnect handler failed endpoint={0}", _endpoint);
+                    }
+                }
             }
         }
 
@@ -183,7 +355,7 @@ namespace CryptoRtd
                 catch (Exception ex)
                 {
                     Log.Warn(ex, "Failed to parse WebSocket message endpoint={0} length={1} preview={2}",
-                        _endpoint, message.Length, RtdLog.Truncate(message, 300));
+                        _endpoint, message.Length, RtdLog.Truncate(RtdLog.SanitizeOneLine(message, 300), 300));
                 }
 
                 if (o != null)
@@ -214,9 +386,31 @@ namespace CryptoRtd
             return SendStringAsync(socket, message, CancellationToken.None);
         }
 
-        public Task SendStringAsync(string message)
+        public async Task SendStringAsync(string message)
         {
-            return SendStringAsync(_socket, message);
+            ClientWebSocket socket;
+            CancellationToken token;
+            lock (_stateLock)
+            {
+                socket = _socket;
+                token = _cancellationTokenSource != null ? _cancellationTokenSource.Token : CancellationToken.None;
+            }
+            if (socket == null || socket.State != WebSocketState.Open)
+                throw new InvalidOperationException("WebSocket is not connected");
+            await _sendLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                lock (_stateLock)
+                {
+                    if (!ReferenceEquals(_socket, socket) || socket.State != WebSocketState.Open)
+                        throw new InvalidOperationException("WebSocket is not connected");
+                }
+                await SendStringAsync(socket, message, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                try { _sendLock.Release(); } catch { }
+            }
         }
     }
 
@@ -236,45 +430,108 @@ namespace CryptoRtd
 
     public class GdaxWebSocketClient : WebSocketClientBase
     {
-        readonly HashSet<string> _subscribedInstruments;
+        readonly HashSet<string> _subscribedInstruments = new HashSet<string>();
+        readonly object _instrumentsLock = new object();
 
         public GdaxWebSocketClient(Uri endpoint) : base(endpoint)
         {
-            _subscribedInstruments = new HashSet<string>();
         }
 
         protected override Task ResubscribeInstruments()
         {
             string[] subscribeThese;
 
-            lock (_subscribedInstruments)
+            lock (_instrumentsLock)
             {
                 subscribeThese = _subscribedInstruments.ToArray();
+            }
+
+            if (subscribeThese.Length == 0)
+            {
+                Log.Debug("Gdax resubscribe skipped: no products subscribed yet");
+                return Task.FromResult(0);
             }
 
             return SubscribeTickers(subscribeThese);
         }
 
-        public Task SubscribeTickers(params string[] instruments)
+        public async Task SubscribeTickers(params string[] instruments)
         {
-            string[] subscribeTheseInstruments = null;
-
-            lock (_subscribedInstruments)
+            List<string> clean = new List<string>();
+            if (instruments != null)
             {
                 foreach (var i in instruments)
                 {
-                    _subscribedInstruments.Add(i.ToUpperInvariant());
+                    if (string.IsNullOrWhiteSpace(i)) continue;
+                    string normalized = i.Trim().ToUpperInvariant();
+                    if (!clean.Contains(normalized))
+                        clean.Add(normalized);
                 }
-                subscribeTheseInstruments = _subscribedInstruments.ToArray();
+            }
+            if (clean.Count == 0)
+            {
+                Log.Debug("Gdax SubscribeTickers skipped: empty product list");
+                return;
             }
 
-            Log.Debug("Gdax SubscribeTickers sending products=[{0}]", string.Join(",", instruments));
+            Log.Debug("Gdax SubscribeTickers sending products=[{0}]", string.Join(",", clean));
             var msg = new JObject();
             msg["type"] = "subscribe";
             msg["channels"] = new JArray("ticker");
-            msg["product_ids"] = new JArray(instruments);
+            msg["product_ids"] = new JArray(clean);
 
-            return SendStringAsync(msg.ToString());
+            await SendStringAsync(msg.ToString()).ConfigureAwait(false);
+            lock (_instrumentsLock)
+            {
+                foreach (var p in clean)
+                    _subscribedInstruments.Add(p);
+            }
+        }
+
+        public void UnsubscribeTickers(string product)
+        {
+            if (string.IsNullOrWhiteSpace(product)) return;
+            string normalized = product.Trim().ToUpperInvariant();
+            bool wasKnown;
+            lock (_instrumentsLock)
+            {
+                wasKnown = _subscribedInstruments.Remove(normalized);
+            }
+            if (!wasKnown) return;
+            try
+            {
+                var msg = new JObject();
+                msg["type"] = "unsubscribe";
+                msg["channels"] = new JArray("ticker");
+                msg["product_ids"] = new JArray(normalized);
+                var task = SendStringAsync(msg.ToString());
+                task.ContinueWith(t =>
+                {
+                    if (t.IsFaulted)
+                        Log.Debug("Gdax unsubscribe send failed product={0}: {1}", normalized, RtdLog.ErrorText(t.Exception));
+                }, TaskScheduler.Default);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Gdax unsubscribe failed product={0}", normalized);
+            }
+        }
+
+        public void ClearSubscribedInstruments()
+        {
+            lock (_instrumentsLock)
+            {
+                _subscribedInstruments.Clear();
+            }
+        }
+
+        public void RemoveSubscribedInstrument(string product)
+        {
+            if (string.IsNullOrWhiteSpace(product)) return;
+            lock (_instrumentsLock)
+            {
+                _subscribedInstruments.Remove(product.Trim().ToUpperInvariant());
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Globalization;
 using Newtonsoft.Json;
 
 namespace CryptoExchange.Net.Converters
@@ -15,7 +16,7 @@ namespace CryptoExchange.Net.Converters
             if (reader.Value == null)
                 return null;
 
-            var t = long.Parse(reader.Value.ToString());
+            var t = long.Parse(reader.Value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture);
             return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(t);
         }
 

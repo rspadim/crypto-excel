@@ -48,8 +48,7 @@ namespace CryptoRtd
         public const string ASK_DEPTH_SIZE = "ASK_DEPTH_SIZE";
         public const string BID_DEPTH = "BID_DEPTH";
         public const string BID_DEPTH_SIZE = "BID_DEPTH_SIZE";
-        public static readonly string[] DEPTH = { SYMBOL, ASK_DEPTH, ASK_DEPTH_SIZE, BID_DEPTH, BID_DEPTH_SIZE };
-
+        public static readonly string[] DEPTH = { ASK_DEPTH, ASK_DEPTH_SIZE, BID_DEPTH, BID_DEPTH_SIZE };
 
         // Trade
         public const string TRADE_ID = "TRADE_ID";
@@ -62,7 +61,7 @@ namespace CryptoRtd
 
         public const string IS_BEST_MATCH = "IS_BEST_MATCH";  // Historic
 
-        public static readonly string[] TRADE = { SYMBOL, TRADE_ID, TRADE_TIME, PRICE, QUANTITY, BUYER_ORDER_ID, SELLER_ORDER_ID, BUYER_IS_MAKER, IGNORE };
+        public static readonly string[] TRADE = { SYMBOL, TRADE_ID, TRADE_TIME, PRICE, QUANTITY, BUYER_IS_MAKER, IGNORE };
 
         // Candles
         public const string EVENT = "EVENT";
@@ -73,9 +72,28 @@ namespace CryptoRtd
         public const string TAKE_BUY_VOL = "TAKE_BUY_VOL";
         public const string TAKE_BUY_QUOTE_VOL = "TAKE_BUY_QUOTE_VOL";
 
-        public static readonly string[] KLINE = { SYMBOL, EVENT, EVENT_TIME, OPEN_TIME, CLOSE_TIME, OPEN, CLOSE, HIGH, LOW, FINAL, INTERVAL};
+        public static readonly string[] KLINE = { SYMBOL, EVENT, EVENT_TIME, FIRST_ID, LAST_ID, OPEN_TIME, CLOSE_TIME, OPEN, CLOSE, HIGH, LOW, FINAL, INTERVAL, TRADES, QUOTE_VOL, VOL, TAKE_BUY_VOL, TAKE_BUY_QUOTE_VOL };
 
+        // Futures / Coinbase extra field names (metadata only).
+        public static readonly string[] EXTRA_FIELDS = {
+            "MARK_PRICE", "INDEX_PRICE", "FUNDING_RATE", "NEXT_FUNDING_TIME", "SETTLE_PRICE",
+            "SIDE", "VOL_30D", "OPEN_24H", "HIGH_24H", "LOW_24H", "VOLUME_24H", "VOLUME_30D"
+        };
 
-        public static string[] ALL_FIELDS { get { return PRICE_FIELDS.Concat(PRICE_24H).Concat(DEPTH).Concat(TRADE).ToArray(); } }
+        public static string[] ALL_FIELDS
+        {
+            get
+            {
+                return PRICE_FIELDS
+                    .Concat(PRICE_24H)
+                    .Concat(DEPTH)
+                    .Concat(TRADE)
+                    .Concat(KLINE)
+                    .Concat(EXTRA_FIELDS)
+                    .Concat(new[] { PRICE, TRADE_ID, QUANTITY, TRADE_TIME, BUYER_IS_MAKER, IGNORE, IS_BEST_MATCH })
+                    .Distinct()
+                    .ToArray();
+            }
+        }
     }
 }
