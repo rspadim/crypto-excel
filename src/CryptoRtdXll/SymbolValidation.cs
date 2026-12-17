@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Net;
-using System.Text;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace CryptoRtdXll
 {
@@ -12,29 +13,69 @@ namespace CryptoRtdXll
     /// (HTTP 400 / code -1121 / "Invalid symbol"). Network errors, timeouts and
     /// rate limits return null (unknown) so the WebSocket path behaves as before
     /// and slow/offline networks do not produce false "invalid symbol" errors.
-    /// Definitive results are cached briefly per adapter-kind + symbol.
+    /// Validation is asynchronous, single-flight per (kind, symbol) and uses a
+    /// bounded cache (definitive results 10 min, unknown results 15 s).
     /// </summary>
     static class SymbolValidation
     {
         sealed class Entry
         {
-            public bool Invalid;
+            public bool? Result;
             public DateTime ExpiresUtc;
         }
 
+        const int QueryTimeoutMs = 4000;
+        static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
+        static readonly TimeSpan UnknownCacheTtl = TimeSpan.FromSeconds(15);
+
         static readonly object Sync = new object();
         static readonly Dictionary<string, Entry> Cache = new Dictionary<string, Entry>(StringComparer.Ordinal);
-        static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
+        static readonly Dictionary<string, Task<bool?>> InFlight = new Dictionary<string, Task<bool?>>(StringComparer.Ordinal);
+        static int _cacheGeneration;
 
         internal static Func<string, string, bool?> CheckOverrideForTests;
+        internal static string BaseUrlOverrideForTests;
+        internal static Func<DateTime> UtcNowForTests;
+
+        static readonly HttpClient Client = CreateClient();
+
+        static HttpClient CreateClient()
+        {
+            try
+            {
+                // .NET Framework defaults to only 2 connections per host, which
+                // serializes symbol checks and stalls burst subscriptions.
+                if (ServicePointManager.DefaultConnectionLimit < 64)
+                    ServicePointManager.DefaultConnectionLimit = 64;
+                if ((ServicePointManager.SecurityProtocol & SecurityProtocolType.Tls12) == 0)
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            }
+            catch { }
+            var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(QueryTimeoutMs + 1000) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("CryptoRtd/1.2.1");
+            return client;
+        }
+
+        static DateTime NowUtc()
+        {
+            var f = UtcNowForTests;
+            return f != null ? f() : DateTime.UtcNow;
+        }
 
         internal static void ResetCacheForTests()
         {
-            lock (Sync) { Cache.Clear(); }
+            lock (Sync)
+            {
+                _cacheGeneration++;
+                Cache.Clear();
+                InFlight.Clear();
+            }
         }
 
         static string BaseUrlFor(string kind)
         {
+            string overridden = BaseUrlOverrideForTests;
+            if (!string.IsNullOrEmpty(overridden)) return overridden;
             switch (kind)
             {
                 case "spot": return "https://api.binance.com/api/v3/ticker/price";
@@ -45,77 +86,99 @@ namespace CryptoRtdXll
         }
 
         /// <summary>true = definitely invalid symbol; false = valid; null = unknown (network/other error).</summary>
-        public static bool? Check(string kind, string symbol)
+        public static Task<bool?> CheckAsync(string kind, string symbol)
         {
-            var overrideCheck = CheckOverrideForTests;
-            if (overrideCheck != null)
-            {
-                try { return overrideCheck(kind, symbol); }
-                catch { return null; }
-            }
             string baseUrl = BaseUrlFor(kind);
-            if (baseUrl == null || string.IsNullOrEmpty(symbol)) return null;
+            if (baseUrl == null || string.IsNullOrEmpty(symbol))
+                return Task.FromResult<bool?>(null);
             string key = kind + "|" + symbol;
             lock (Sync)
             {
                 Entry cached;
-                if (Cache.TryGetValue(key, out cached) && cached.ExpiresUtc > DateTime.UtcNow)
-                    return cached.Invalid ? (bool?)true : false;
-            }
-
-            bool? result = Query(baseUrl, symbol);
-            if (result.HasValue)
-            {
-                lock (Sync)
+                DateTime now = NowUtc();
+                if (Cache.TryGetValue(key, out cached) && cached.ExpiresUtc > now)
+                    return Task.FromResult(cached.Result);
+                Task<bool?> running;
+                if (InFlight.TryGetValue(key, out running))
                 {
-                    Cache[key] = new Entry { Invalid = result.Value, ExpiresUtc = DateTime.UtcNow.Add(CacheTtl) };
+                    if (!running.IsCompleted) return running;
+                    // Completed task whose cleanup continuation has not run yet:
+                    // never return stale in-flight work after cache expiry.
+                    InFlight.Remove(key);
+                }
+                int generation = _cacheGeneration;
+                // Always start via Task.Run so the task is stored in InFlight
+                // before it can complete (even when the test override is synchronous).
+                running = Task.Run(() => ResolveAndCacheAsync(kind, baseUrl, key, symbol, generation));
+                InFlight[key] = running;
+                running.ContinueWith(t =>
+                {
+                    var ignored = t.Exception;
+                    lock (Sync)
+                    {
+                        Task<bool?> current;
+                        if (InFlight.TryGetValue(key, out current) && ReferenceEquals(current, t))
+                            InFlight.Remove(key);
+                    }
+                }, TaskScheduler.Default);
+                return running;
+            }
+        }
+
+        public static bool? Check(string kind, string symbol)
+        {
+            return CheckAsync(kind, symbol).GetAwaiter().GetResult();
+        }
+
+        static async Task<bool?> ResolveAndCacheAsync(string kind, string baseUrl, string key, string symbol, int generation)
+        {
+            bool? result = null;
+            try
+            {
+                var overrideCheck = CheckOverrideForTests;
+                if (overrideCheck != null)
+                    result = overrideCheck(kind, symbol);
+                else
+                    result = await QueryAsync(baseUrl, symbol).ConfigureAwait(false);
+            }
+            catch
+            {
+                result = null;
+            }
+            lock (Sync)
+            {
+                if (generation == _cacheGeneration)
+                {
+                    Cache[key] = new Entry
+                    {
+                        Result = result,
+                        ExpiresUtc = NowUtc().Add(result.HasValue ? CacheTtl : UnknownCacheTtl)
+                    };
                 }
             }
             return result;
         }
 
-        static bool? Query(string baseUrl, string symbol)
+        static async Task<bool?> QueryAsync(string baseUrl, string symbol)
         {
             try
             {
                 string url = baseUrl + "?symbol=" + Uri.EscapeDataString(symbol);
-                var request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "GET";
-                request.Timeout = 8000;
-                request.ReadWriteTimeout = 8000;
-                request.UserAgent = "CryptoRtd/1.2.0";
-                using (var response = (HttpWebResponse)request.GetResponse())
+                using (var cts = new CancellationTokenSource(QueryTimeoutMs))
+                using (var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
                 {
                     int code = (int)response.StatusCode;
                     if (code >= 200 && code < 300) return false; // valid
+                    if (code == 400)
+                    {
+                        string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        if (body.IndexOf("-1121", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            body.IndexOf("Invalid symbol", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            body.IndexOf("invalid symbol", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                    }
                     return null;
                 }
-            }
-            catch (WebException we)
-            {
-                var response = we.Response as HttpWebResponse;
-                if (response == null) return null; // connection failure/timeout => unknown
-                try
-                {
-                    using (response)
-                    {
-                        int code = (int)response.StatusCode;
-                        string body = string.Empty;
-                        try
-                        {
-                            using (var stream = response.GetResponseStream())
-                            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                                body = reader.ReadToEnd();
-                        }
-                        catch { }
-                        if (code == 400 && (body.IndexOf("-1121", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                            body.IndexOf("Invalid symbol", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                            body.IndexOf("invalid symbol", StringComparison.OrdinalIgnoreCase) >= 0))
-                            return true;
-                        return null;
-                    }
-                }
-                catch { return null; }
             }
             catch
             {

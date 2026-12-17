@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -113,6 +113,7 @@ namespace CryptoRtdXll
         /// </summary>
         public static void Shutdown()
         {
+            try { CryptoFunctions.ClearCache(); } catch { }
             lock (InitLock)
             {
                 try { LogManager.Flush(); } catch { }
@@ -707,9 +708,15 @@ namespace CryptoRtdXll
                 {
                     case 0: _logger.Trace(safe); break;
                     case 1: _logger.Debug(safe); break;
-                    case 3: _logger.Warn(safe); break;
-                    case 4: _logger.Error(safe); break;
-                    case 5: _logger.Fatal(safe); break;
+                    case 3:
+                        if (LogThrottle.Allow("vendor|warn", 60000)) _logger.Warn(safe);
+                        break;
+                    case 4:
+                        if (LogThrottle.Allow("vendor|error", 60000)) _logger.Error(safe);
+                        break;
+                    case 5:
+                        if (LogThrottle.Allow("vendor|fatal", 60000)) _logger.Fatal(safe);
+                        break;
                     default: _logger.Info(safe); break;
                 }
             }

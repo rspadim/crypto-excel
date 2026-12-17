@@ -183,7 +183,7 @@ namespace CryptoExchange.Net.Implementation
                     sock.Open();
                     int waited = 0;
                     bool signaled = false;
-                    while (waited < 10000)
+                    while (waited < 4000)
                     {
                         if (disposed || !ReferenceEquals(socket, sock))
                             break;
@@ -201,7 +201,7 @@ namespace CryptoExchange.Net.Implementation
                     }
                     if (!signaled)
                     {
-                        log.Write(LogVerbosity.Warning, "Websocket connection timed out after 10s");
+                        log.Write(LogVerbosity.Warning, "Websocket connection timed out after 4s");
                         try { sock.Close(); } catch { }
                         return false;
                     }
@@ -261,7 +261,12 @@ namespace CryptoExchange.Net.Implementation
                 try
                 {
                     log.Write(LogVerbosity.Debug, "Disposing websocket");
-                    sock.Dispose();
+                    var disposeTask = Task.Run(() =>
+                    {
+                        try { sock.Dispose(); } catch { }
+                    });
+                    // Bounded wait: WebSocket4Net Dispose may block while connecting.
+                    try { disposeTask.Wait(20); } catch { }
                 }
                 catch { }
             }

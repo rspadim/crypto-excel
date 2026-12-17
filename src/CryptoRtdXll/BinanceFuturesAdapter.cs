@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -80,7 +81,7 @@ namespace CryptoRtd
             public string Key;
             public string Url;
             public RawWebSocketClient Client;
-            public Action<JObject> Handler;
+            public Func<JObject, bool> Handler;
             public readonly HashSet<string> Paths = new HashSet<string>(StringComparer.Ordinal);
         }
 
@@ -91,6 +92,15 @@ namespace CryptoRtd
         readonly Dictionary<string, int> _pathRefs = new Dictionary<string, int>(StringComparer.Ordinal);
         readonly Dictionary<string, string> _pathToSocket = new Dictionary<string, string>(StringComparer.Ordinal);
         volatile bool _stopped;
+
+        internal static int MaxActiveStreams = 64;
+        internal static int ConnectWatchdogMs = 6000;
+        internal static int MessageThrottleMs = 100;
+        internal static int CircuitBreakerThreshold = 8;
+        internal static int CircuitBreakerOpenMs = 8000;
+        static readonly object CircuitSync = new object();
+        static int _connectFailureStreak;
+        static DateTime _circuitOpenUntilUtc = DateTime.MinValue;
 
         public BinanceFuturesAdapter(SubscriptionManager subMgr)
         {
@@ -170,7 +180,7 @@ namespace CryptoRtd
                 return "ERROR: Unsupported field";
 
             string key, url;
-            Action<JObject> handler;
+            Func<JObject, bool> handler;
             switch (origin)
             {
                 case BINANCE_FUTURES:
@@ -184,10 +194,13 @@ namespace CryptoRtd
                     }
                     else if (BookFields.Contains(field))
                     {
+                        // Top-of-book via depth5@500ms (2 Hz) instead of the
+                        // unthrottled @bookTicker stream: same BID/ASK/sizes/SPREAD
+                        // fields with far fewer frames/CPU under load.
                         string baseUrl = coin ? CoinmMarket : UsdmPublic;
                         key = (coin ? "coin" : "usdm") + ":book:" + symbol;
-                        url = baseUrl + Uri.EscapeDataString(lower) + "@bookTicker";
-                        handler = msg => HandleBookTicker(origin, symbol, msg);
+                        url = baseUrl + Uri.EscapeDataString(lower) + "@depth5@500ms";
+                        handler = msg => HandleBookDepth(origin, symbol, msg);
                     }
                     else
                     {
@@ -242,17 +255,18 @@ namespace CryptoRtd
             lock (_sync)
             {
                 if (_stopped) return SubscriptionManager.UninitializedValue;
-                int refs;
-                _pathRefs.TryGetValue(path, out refs);
-                _pathRefs[path] = refs + 1;
-
                 SocketState state;
                 if (!_socketStates.TryGetValue(key, out state))
                 {
+                    if (_socketStates.Count >= Math.Max(1, MaxActiveStreams))
+                        return "ERROR: stream limit reached";
                     state = new SocketState { Key = key, Url = url, Handler = handler };
                     _socketStates[key] = state;
                     launch = true;
                 }
+                int refs;
+                _pathRefs.TryGetValue(path, out refs);
+                _pathRefs[path] = refs + 1;
                 state.Paths.Add(path);
                 _pathToSocket[path] = key;
                 if (launch)
@@ -264,8 +278,14 @@ namespace CryptoRtd
                         try
                         {
                             if (_stopped) return;
+                            if (IsCircuitOpen())
+                            {
+                                FailSocketState(capturedState, "ERROR: subscribe failed",
+                                    "stream service temporarily unavailable (circuit open)");
+                                return;
+                            }
                             bool? symbolCheck = null;
-                            try { symbolCheck = SymbolValidation.Check(checkKind, symbol); }
+                            try { symbolCheck = await SymbolValidation.CheckAsync(checkKind, symbol).ConfigureAwait(false); }
                             catch { }
                             if (_stopped) return;
                             if (symbolCheck == true)
@@ -283,6 +303,7 @@ namespace CryptoRtd
                                     return;
                                 startUrl = capturedState.Url;
                                 client = new RawWebSocketClient(new Uri(startUrl));
+                                client.MessageThrottleMs = MessageThrottleMs;
                                 var stateRef = capturedState;
                                 var h = stateRef.Handler;
                                 client.MessageReceived += (sender, e) =>
@@ -290,28 +311,30 @@ namespace CryptoRtd
                                     try
                                     {
                                         if (_stopped) return;
-                                        lock (_sync)
-                                        {
-                                            SocketState cur;
-                                            if (!_socketStates.TryGetValue(stateRef.Key, out cur) || !ReferenceEquals(cur, stateRef))
-                                                return;
-                                        }
-                                        var msg = e.Message as JObject;
-                                        if (msg == null) return;
-                                        string evt = (string)msg["e"];
-                                        if (evt == "error" || msg["code"] != null)
-                                        {
-                                            Log.Warn("Futures stream error key={0} message={1}",
-                                                stateRef.Key,
-                                                RtdLog.SanitizeOneLine((string)msg["msg"] ?? msg.ToString(), 200));
-                                            return;
-                                        }
-                                        if (h != null) h(msg);
+                                        HandleSocketMessage(stateRef, h, e.Message as JObject);
                                     }
                                     catch (Exception ex)
                                     {
-                                        Log.Error(ex, "Error handling futures stream message key={0}", stateRef.Key);
+                                        if (!_stopped && LogThrottle.Allow("futures-message-error", 60000))
+                                            Log.Error(ex, "Error handling futures stream message key={0}", stateRef.Key);
                                     }
+                                };
+                                client.RemoteClosed += (sender, closeArgs) =>
+                                {
+                                    try
+                                    {
+                                        if (_stopped) return;
+                                        HandleRemoteClosed(stateRef, closeArgs);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        if (!_stopped)
+                                            Log.Debug(ex, "Futures stream close handling failed key={0}", stateRef.Key);
+                                    }
+                                };
+                                client.SocketReconnected += (sender, args) =>
+                                {
+                                    RecordConnectSuccess();
                                 };
                                 capturedState.Client = client;
                                 _sockets[capturedState.Key] = client;
@@ -321,14 +344,45 @@ namespace CryptoRtd
                             try { client.Start(); }
                             catch (Exception ex)
                             {
-                                if (!_stopped)
+                                RecordConnectFailure();
+                                if (!_stopped && LogThrottle.Allow("futures-start-error", 60000))
                                     Log.Error(ex, "Futures stream failed to start key={0} url={1}", capturedState.Key, startUrl);
+                                FailSocketState(capturedState, "ERROR: subscribe failed", "stream start failed");
+                                return;
                             }
+                            var watchClient = client;
+                            var watchState = capturedState;
+                            _ = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    var sw = Stopwatch.StartNew();
+                                    int timeout = Math.Max(100, ConnectWatchdogMs);
+                                    while (sw.ElapsedMilliseconds < timeout)
+                                    {
+                                        if (_stopped || !IsSocketStateCurrent(watchState)) return;
+                                        if (watchClient.IsConnected) return;
+                                        await Task.Delay(50).ConfigureAwait(false);
+                                    }
+                                    if (!_stopped && IsSocketStateCurrent(watchState) && !watchClient.IsConnected)
+                                    {
+                                        RecordConnectFailure();
+                                        FailSocketState(watchState, "ERROR: subscribe failed", "stream connect timeout");
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    if (!_stopped)
+                                        Log.Debug(ex, "Futures stream connect watchdog failed key={0}", watchState.Key);
+                                }
+                            });
                         }
                         catch (Exception ex)
                         {
-                            if (!_stopped)
+                            RecordConnectFailure();
+                            if (!_stopped && LogThrottle.Allow("futures-start-error", 60000))
                                 Log.Error(ex, "Futures stream validation/start failed key={0} url={1}", key, url);
+                            FailSocketState(capturedState, "ERROR: subscribe failed", "stream start failed");
                         }
                     });
                 }
@@ -337,15 +391,109 @@ namespace CryptoRtd
             return SubscriptionManager.UninitializedValue;
         }
 
+        static bool IsCircuitOpen()
+        {
+            lock (CircuitSync)
+            {
+                if (_circuitOpenUntilUtc != DateTime.MinValue && DateTime.UtcNow >= _circuitOpenUntilUtc)
+                {
+                    _circuitOpenUntilUtc = DateTime.MinValue;
+                    _connectFailureStreak = 0;
+                }
+                return _circuitOpenUntilUtc != DateTime.MinValue;
+            }
+        }
+
+        static void RecordConnectFailure()
+        {
+            lock (CircuitSync)
+            {
+                _connectFailureStreak++;
+                if (_connectFailureStreak >= Math.Max(1, CircuitBreakerThreshold))
+                {
+                    _circuitOpenUntilUtc = DateTime.UtcNow.AddMilliseconds(Math.Max(100, CircuitBreakerOpenMs));
+                    _connectFailureStreak = 0;
+                    if (LogThrottle.Allow("futures-circuit-open", 60000))
+                        Log.Warn("Futures stream connect circuit open for {0}ms", CircuitBreakerOpenMs);
+                }
+            }
+        }
+
+        static void RecordConnectSuccess()
+        {
+            lock (CircuitSync)
+            {
+                _connectFailureStreak = 0;
+                _circuitOpenUntilUtc = DateTime.MinValue;
+            }
+        }
+
+        private bool IsSocketStateCurrent(SocketState state)
+        {
+            lock (_sync)
+            {
+                SocketState current;
+                return _socketStates.TryGetValue(state.Key, out current) && ReferenceEquals(current, state);
+            }
+        }
+
+        private void HandleSocketMessage(SocketState stateRef, Func<JObject, bool> handler, JObject msg)
+        {
+            if (_stopped) return;
+            bool current;
+            lock (_sync)
+            {
+                SocketState cur;
+                current = _socketStates.TryGetValue(stateRef.Key, out cur) && ReferenceEquals(cur, stateRef);
+            }
+            if (!current) return;
+
+            if (msg == null)
+            {
+                FailSocketState(stateRef, "ERROR: subscribe failed", "invalid stream frame (not a JSON object)");
+                return;
+            }
+            string evt = (string)msg["e"];
+            if (string.Equals(evt, "error", StringComparison.OrdinalIgnoreCase) || msg["code"] != null || msg["error"] != null)
+            {
+                string detail = (string)msg["msg"] ?? (string)msg["m"] ?? (string)msg["error"]
+                    ?? msg.ToString(Newtonsoft.Json.Formatting.None);
+                FailSocketState(stateRef, "ERROR: subscribe failed",
+                    "stream error frame: " + RtdLog.SanitizeOneLine(detail, 200));
+                return;
+            }
+
+            bool handled = false;
+            if (handler != null)
+                handled = handler(msg);
+            if (!handled)
+            {
+                FailSocketState(stateRef, "ERROR: subscribe failed",
+                    "unexpected stream frame: " + RtdLog.SanitizeOneLine(msg.ToString(Newtonsoft.Json.Formatting.None), 200));
+            }
+        }
+
+        private void HandleRemoteClosed(SocketState stateRef, WebSocketClosedEventArgs closeArgs)
+        {
+            if (_stopped) return;
+            string status = closeArgs != null && closeArgs.Status.HasValue
+                ? closeArgs.Status.Value.ToString() : "<none>";
+            string desc = closeArgs != null ? closeArgs.Description : string.Empty;
+            FailSocketState(stateRef, "ERROR: subscribe failed",
+                "stream closed by server status=" + status + " " + desc);
+        }
+
         private void FailSocketState(SocketState state, string cellError, string reason)
         {
             List<string> paths = null;
             RawWebSocketClient client = null;
+            bool wasCurrent = false;
             lock (_sync)
             {
                 SocketState current;
                 if (_socketStates.TryGetValue(state.Key, out current) && ReferenceEquals(current, state))
                 {
+                    wasCurrent = true;
                     _socketStates.Remove(state.Key);
                     _sockets.Remove(state.Key);
                     paths = state.Paths.ToList();
@@ -365,7 +513,7 @@ namespace CryptoRtd
             {
                 try { client.ClosePermanently(); } catch { }
             }
-            if (!_stopped)
+            if (!_stopped && wasCurrent)
             {
                 if (paths != null && !string.IsNullOrEmpty(cellError))
                 {
@@ -374,7 +522,8 @@ namespace CryptoRtd
                         lock (_subMgr) { _subMgr.Set(path, cellError); }
                     }
                 }
-                Log.Warn("Futures stream failed key={0}: {1}", state.Key, RtdLog.SanitizeOneLine(reason ?? "unknown error", 240));
+                if (LogThrottle.Allow("futures-fail|" + (cellError ?? string.Empty), 60000))
+                    Log.Warn("Futures stream failed key={0}: {1}", state.Key, RtdLog.SanitizeOneLine(reason ?? "unknown error", 240));
             }
         }
 
@@ -445,8 +594,8 @@ namespace CryptoRtd
                     catch (Exception ex) { if (!_stopped) Log.Warn(ex, "Futures stream stop error"); }
                 }));
             }
-            try { Task.WaitAll(tasks.ToArray(), 2500); }
-            catch (Exception ex) { Log.Warn(ex, "Futures stop wait error"); }
+            try { Task.WaitAll(tasks.ToArray(), 800); }
+            catch (Exception ex) { Log.Debug(ex, "Futures stop wait error"); }
         }
 
         private void Put(string origin, string symbol, string field, object value)
@@ -515,9 +664,9 @@ namespace CryptoRtd
             if (TryTimeLocal(token, out v)) PutN(origin, symbol, field, num, v);
         }
 
-        private void HandleTicker(string origin, string symbol, JObject msg)
+        private bool HandleTicker(string origin, string symbol, JObject msg)
         {
-            if ((string)msg["e"] != "24hrTicker") return;
+            if ((string)msg["e"] != "24hrTicker") return false;
 
             string sym = (string)msg["s"] ?? symbol;
             Put(origin, symbol, "SYMBOL", sym);
@@ -537,12 +686,14 @@ namespace CryptoRtd
             PutLong(origin, symbol, "LAST_ID", msg["L"]);
             PutTime(origin, symbol, "OPEN_TIME", msg["O"]);
             PutTime(origin, symbol, "CLOSE_TIME", msg["C"]);
+            return true;
         }
 
-        private void HandleBookTicker(string origin, string symbol, JObject msg)
+        private bool HandleBookTicker(string origin, string symbol, JObject msg)
         {
             string ev = (string)msg["e"];
-            if (!string.IsNullOrEmpty(ev) && ev != "bookTicker") return;
+            if (!string.IsNullOrEmpty(ev) && ev != "bookTicker") return false;
+            if (msg["s"] == null && msg["b"] == null && msg["a"] == null) return false;
 
             string sym = (string)msg["s"] ?? symbol;
             Put(origin, symbol, "SYMBOL", sym);
@@ -554,21 +705,67 @@ namespace CryptoRtd
             PutDec(origin, symbol, "BID_SIZE", msg["B"]);
             PutDec(origin, symbol, "ASK_SIZE", msg["A"]);
             if (hasBid && hasAsk) Put(origin, symbol, "SPREAD", ask - bid);
+            return true;
         }
 
-        private void HandleMarkPrice(string origin, string symbol, JObject msg)
+        private bool HandleBookDepth(string origin, string symbol, JObject msg)
         {
-            if ((string)msg["e"] != "markPriceUpdate") return;
+            string ev = (string)msg["e"];
+            if (!string.IsNullOrEmpty(ev) && ev != "depthUpdate") return false;
+            var bids = msg["b"] as JArray;
+            var asks = msg["a"] as JArray;
+            if (bids == null && asks == null) return false;
+            string sym = (string)msg["s"];
+            if (!string.IsNullOrEmpty(sym)) Put(origin, symbol, "SYMBOL", sym);
+            JArray bid = bids != null && bids.Count > 0 ? bids[0] as JArray : null;
+            JArray ask = asks != null && asks.Count > 0 ? asks[0] as JArray : null;
+            decimal bidPrice = 0m, askPrice = 0m;
+            bool hasBid = bid != null && bid.Count >= 2 && TryDec(bid[0], out bidPrice);
+            bool hasAsk = ask != null && ask.Count >= 2 && TryDec(ask[0], out askPrice);
+            if (hasBid)
+            {
+                Put(origin, symbol, "BID", bidPrice);
+                decimal size;
+                if (TryDec(bid[1], out size)) Put(origin, symbol, "BID_SIZE", size);
+            }
+            else
+            {
+                Put(origin, symbol, "BID", SubscriptionManager.UninitializedValue);
+                Put(origin, symbol, "BID_SIZE", SubscriptionManager.UninitializedValue);
+            }
+            if (hasAsk)
+            {
+                Put(origin, symbol, "ASK", askPrice);
+                decimal size;
+                if (TryDec(ask[1], out size)) Put(origin, symbol, "ASK_SIZE", size);
+            }
+            else
+            {
+                Put(origin, symbol, "ASK", SubscriptionManager.UninitializedValue);
+                Put(origin, symbol, "ASK_SIZE", SubscriptionManager.UninitializedValue);
+            }
+            if (hasBid && hasAsk) Put(origin, symbol, "SPREAD", askPrice - bidPrice);
+            else Put(origin, symbol, "SPREAD", SubscriptionManager.UninitializedValue);
+            return true;
+        }
+
+        private bool HandleMarkPrice(string origin, string symbol, JObject msg)
+        {
+            if ((string)msg["e"] != "markPriceUpdate") return false;
 
             PutDec(origin, symbol, "MARK_PRICE", msg["p"]);
             PutDec(origin, symbol, "SETTLE_PRICE", msg["P"]);
             PutDec(origin, symbol, "INDEX_PRICE", msg["i"]);
             PutDec(origin, symbol, "FUNDING_RATE", msg["r"]);
             PutTime(origin, symbol, "NEXT_FUNDING_TIME", msg["T"]);
+            return true;
         }
 
-        private void HandleDepth(string origin, string symbol, JObject msg)
+        private bool HandleDepth(string origin, string symbol, JObject msg)
         {
+            string ev = (string)msg["e"];
+            if (!string.IsNullOrEmpty(ev) && ev != "depthUpdate") return false;
+            if (msg["b"] == null && msg["a"] == null) return false;
             var bids = msg["b"] as JArray;
             var asks = msg["a"] as JArray;
             int bidCount = bids != null ? Math.Min(bids.Count, 10) : 0;
@@ -598,13 +795,14 @@ namespace CryptoRtd
                 PutN(origin, symbol, "ASK_DEPTH", i, SubscriptionManager.UninitializedValue);
                 PutN(origin, symbol, "ASK_DEPTH_SIZE", i, SubscriptionManager.UninitializedValue);
             }
+            return true;
         }
 
-        private void HandleCandle(string origin, string symbol, int interval, JObject msg)
+        private bool HandleCandle(string origin, string symbol, int interval, JObject msg)
         {
-            if ((string)msg["e"] != "kline") return;
+            if ((string)msg["e"] != "kline") return false;
             var k = msg["k"] as JObject;
-            if (k == null) return;
+            if (k == null) return false;
 
             PutN(origin, symbol, "SYMBOL", interval, (string)msg["s"] ?? symbol);
             PutN(origin, symbol, "EVENT", interval, (string)msg["e"]);
@@ -626,11 +824,12 @@ namespace CryptoRtd
             PutDecN(origin, symbol, "VOL", interval, k["v"]);
             PutDecN(origin, symbol, "TAKE_BUY_VOL", interval, k["V"]);
             PutDecN(origin, symbol, "TAKE_BUY_QUOTE_VOL", interval, k["Q"]);
+            return true;
         }
 
-        private void HandleTrade(string origin, string symbol, JObject msg)
+        private bool HandleTrade(string origin, string symbol, JObject msg)
         {
-            if ((string)msg["e"] != "aggTrade") return;
+            if ((string)msg["e"] != "aggTrade") return false;
 
             Put(origin, symbol, "SYMBOL", (string)msg["s"] ?? symbol);
             PutLong(origin, symbol, "TRADE_ID", msg["a"]);
@@ -641,6 +840,7 @@ namespace CryptoRtd
             PutTime(origin, symbol, "TRADE_TIME", msg["T"]);
             PutBool(origin, symbol, "BUYER_IS_MAKER", msg["m"]);
             PutTime(origin, symbol, "EVENT_TIME", msg["E"]);
+            return true;
         }
 
         private static bool TryDec(JToken token, out decimal value)

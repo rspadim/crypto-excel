@@ -22,11 +22,25 @@ namespace CryptoRtd
         public JToken Message { get; private set; }
     }
 
+    public class WebSocketClosedEventArgs : EventArgs
+    {
+        public WebSocketClosedEventArgs(WebSocketCloseStatus? status, string description)
+        {
+            this.Status = status;
+            this.Description = description ?? string.Empty;
+        }
+
+        public WebSocketCloseStatus? Status { get; private set; }
+        public string Description { get; private set; }
+    }
+
     public abstract class WebSocketClientBase
     {
         protected static readonly ILogger Log = RtdLog.For("WebSocket");
         const int MaxMessageBytes = 4 * 1024 * 1024;
         const int ReceiveBufferBytes = 64 * 1024;
+        internal static int ConnectTimeoutMs = 5000;
+        internal static int DisconnectJoinTimeoutMs = 800;
 
         readonly object _stateLock = new object();
         readonly object _randomLock = new object();
@@ -46,6 +60,17 @@ namespace CryptoRtd
         }
 
         public bool IsRunning { get { return _running; } }
+
+        public bool IsConnected
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return _running && _socket != null && _socket.State == WebSocketState.Open;
+                }
+            }
+        }
 
         /// <summary>
         /// Starts the receive loop in a background thread and returns immediately.
@@ -123,8 +148,9 @@ namespace CryptoRtd
                         break;
                     }
                     int delayMs = NextBackoffMilliseconds();
-                    Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
-                        _endpoint, RtdLog.ErrorText(ae), delayMs);
+                    if (LogThrottle.Allow("ws-receive-failed", 60000))
+                        Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
+                            _endpoint, RtdLog.ErrorText(ae), delayMs);
                     if (token.WaitHandle.WaitOne(delayMs))
                         break;
                     continue;
@@ -146,8 +172,9 @@ namespace CryptoRtd
                         break;
                     }
                     int delayMs = NextBackoffMilliseconds();
-                    Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
-                        _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
+                    if (LogThrottle.Allow("ws-receive-failed", 60000))
+                        Log.Warn("WebSocket receive loop failed endpoint={0}: {1}; retrying in {2}ms",
+                            _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
                     if (token.WaitHandle.WaitOne(delayMs))
                         break;
                     continue;
@@ -184,8 +211,9 @@ namespace CryptoRtd
                     if (token.IsCancellationRequested || !IsSessionActive(session))
                         throw new OperationCanceledException(token);
                     int delayMs = NextBackoffMilliseconds();
-                    Log.Warn("WebSocket connection failed endpoint={0}: {1}; retrying in {2}ms",
-                        _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
+                    if (LogThrottle.Allow("ws-connect-failed", 60000))
+                        Log.Warn("WebSocket connection failed endpoint={0}: {1}; retrying in {2}ms",
+                            _endpoint, RtdLog.SanitizeOneLine(ex.GetType().Name + ": " + ex.Message, 300), delayMs);
                     if (token.WaitHandle.WaitOne(delayMs))
                         throw new OperationCanceledException(token);
                 }
@@ -214,6 +242,8 @@ namespace CryptoRtd
                         Log.Info("WebSocket closed by remote endpoint={0} status={1} description={2}",
                             _endpoint, result.CloseStatus.HasValue ? result.CloseStatus.Value.ToString() : "<none>",
                             RtdLog.SanitizeOneLine(result.CloseStatusDescription ?? string.Empty, 200));
+                        if (IsSessionActive(session) && !token.IsCancellationRequested)
+                            FireRemoteClosed(result.CloseStatus, result.CloseStatusDescription);
                         break;
                     }
 
@@ -255,14 +285,32 @@ namespace CryptoRtd
                 }
                 _socket = socket;
             }
+            CancellationTokenSource connectCts = null;
             try
             {
-                await socket.ConnectAsync(_endpoint, token).ConfigureAwait(false);
+                CancellationToken connectToken = token;
+                if (ConnectTimeoutMs > 0)
+                {
+                    connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    connectCts.CancelAfter(ConnectTimeoutMs);
+                    connectToken = connectCts.Token;
+                }
+                await socket.ConnectAsync(_endpoint, connectToken).ConfigureAwait(false);
             }
             catch
             {
+                bool timedOut = connectCts != null && connectCts.IsCancellationRequested && !token.IsCancellationRequested;
                 try { socket.Dispose(); } catch { }
+                if (timedOut)
+                    throw new TimeoutException("WebSocket connect timed out after " + ConnectTimeoutMs + "ms");
                 throw;
+            }
+            finally
+            {
+                if (connectCts != null)
+                {
+                    try { connectCts.Dispose(); } catch { }
+                }
             }
             if (!IsSessionActive(session) || token.IsCancellationRequested)
             {
@@ -302,8 +350,12 @@ namespace CryptoRtd
             try { socket?.Dispose(); } catch { }
             if (thread != null && thread != Thread.CurrentThread)
             {
-                if (!thread.Join(1500))
-                    Log.Warn("WebSocket receive thread did not stop within 1.5s endpoint={0}", _endpoint);
+                int joinMs = Math.Max(50, DisconnectJoinTimeoutMs);
+                if (!thread.Join(joinMs))
+                {
+                    if (LogThrottle.Allow("ws-disconnect-join", 60000))
+                        Log.Warn("WebSocket receive thread did not stop within {0}ms endpoint={1}", joinMs, _endpoint);
+                }
             }
             lock (_stateLock)
             {
@@ -321,7 +373,21 @@ namespace CryptoRtd
         }
 
         public event EventHandler<WebSocketMessageEventArgs> MessageReceived;
+        public event EventHandler<WebSocketClosedEventArgs> RemoteClosed;
         public event EventHandler SocketReconnected;
+
+        protected void FireRemoteClosed(WebSocketCloseStatus? status, string description)
+        {
+            if (!_running) return;
+            EventHandler<WebSocketClosedEventArgs> h = this.RemoteClosed;
+            if (h == null) return;
+            var args = new WebSocketClosedEventArgs(status, description);
+            foreach (EventHandler<WebSocketClosedEventArgs> d in h.GetInvocationList())
+            {
+                try { d.Invoke(this, args); }
+                catch (Exception ex) { Log.Warn(ex, "WebSocket remote-close handler failed endpoint={0}", _endpoint); }
+            }
+        }
 
         protected void FireMessageReceived(WebSocketMessageEventArgs e)
         {
@@ -368,8 +434,9 @@ namespace CryptoRtd
                 }
                 catch (Exception ex)
                 {
-                    Log.Warn(ex, "Failed to parse WebSocket message endpoint={0} length={1} preview={2}",
-                        _endpoint, message.Length, RtdLog.Truncate(RtdLog.SanitizeOneLine(message, 300), 300));
+                    if (LogThrottle.Allow("ws-parse-failed", 60000))
+                        Log.Warn(ex, "Failed to parse WebSocket message endpoint={0} length={1} preview={2}",
+                            _endpoint, message.Length, RtdLog.Truncate(RtdLog.SanitizeOneLine(message, 300), 300));
                 }
 
                 if (o != null)
@@ -459,11 +526,100 @@ namespace CryptoRtd
     /// </summary>
     public class RawWebSocketClient : WebSocketClientBase
     {
+        // Coalesce fast stream messages (e.g. futures bookTicker) before JSON
+        // parsing/RTD updates: deliver at most one pending message per interval
+        // and always deliver the latest one (bounded latency, much lower CPU).
+        internal int MessageThrottleMs;
+        readonly object _throttleLock = new object();
+        string _pendingMessage;
+        Timer _flushTimer;
+        DateTime _lastDispatchUtc = DateTime.MinValue;
+
         public RawWebSocketClient(Uri endpoint) : base(endpoint) { }
 
         protected override Task ResubscribeInstruments()
         {
             return Task.FromResult(0);
+        }
+
+        protected override void OnMessage(string message)
+        {
+            int interval = MessageThrottleMs;
+            if (interval <= 0 || string.IsNullOrEmpty(message))
+            {
+                base.OnMessage(message);
+                return;
+            }
+            // Never delay error frames.
+            if (message.IndexOf("\"error\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("\"code\"", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                base.OnMessage(message);
+                return;
+            }
+            string dispatch = null;
+            lock (_throttleLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                int elapsed = _lastDispatchUtc == DateTime.MinValue
+                    ? int.MaxValue : (int)(now - _lastDispatchUtc).TotalMilliseconds;
+                if (elapsed >= interval || _lastDispatchUtc == DateTime.MinValue)
+                {
+                    _lastDispatchUtc = now;
+                    _pendingMessage = null;
+                    dispatch = message;
+                }
+                else
+                {
+                    _pendingMessage = message;
+                    if (_flushTimer == null)
+                        _flushTimer = new Timer(FlushPendingMessage, null, Math.Max(1, interval - elapsed), Timeout.Infinite);
+                    return;
+                }
+            }
+            base.OnMessage(dispatch);
+        }
+
+        void FlushPendingMessage(object state)
+        {
+            string message = null;
+            lock (_throttleLock)
+            {
+                if (!IsRunning || _pendingMessage == null)
+                {
+                    DisposeThrottleTimerLocked();
+                    return;
+                }
+                message = _pendingMessage;
+                _pendingMessage = null;
+                _lastDispatchUtc = DateTime.UtcNow;
+            }
+            try { if (message != null) base.OnMessage(message); }
+            catch { }
+            lock (_throttleLock)
+            {
+                if (IsRunning && _pendingMessage != null)
+                {
+                    if (_flushTimer == null)
+                        _flushTimer = new Timer(FlushPendingMessage, null, MessageThrottleMs, Timeout.Infinite);
+                    else
+                        try { _flushTimer.Change(Math.Max(1, MessageThrottleMs), Timeout.Infinite); } catch { DisposeThrottleTimerLocked(); }
+                }
+                else
+                {
+                    DisposeThrottleTimerLocked();
+                }
+            }
+        }
+
+        void DisposeThrottleTimerLocked()
+        {
+            if (_flushTimer != null)
+            {
+                try { _flushTimer.Dispose(); } catch { }
+                _flushTimer = null;
+            }
+            _pendingMessage = null;
         }
     }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -78,8 +78,11 @@ namespace CryptoRtdXll
         Timer _timer;
         volatile bool _stopping;
         int _timerBusy;
+        DateTime _lastClockUpdateUtc = DateTime.MinValue;
 
         public const string CLOCK = "CLOCK";
+        internal static int ClockRefreshMs = 1000;
+        internal static int RtdTimerIntervalMs = 500;
 
         protected override bool ServerStart()
         {
@@ -103,9 +106,12 @@ namespace CryptoRtdXll
                 }
                 _binanceAdapter = new BinanceAdapter(_subMgr);
                 _futuresAdapter = new BinanceFuturesAdapter(_subMgr);
+                // Coinbase connects lazily on the first COINBASE/GDAX subscription
+                // (Binance-only workbooks must not keep an idle Coinbase socket).
                 _coinbaseAdapter = new CoinbaseAdapter(_subMgr);
-                _coinbaseAdapter.Start();
-                _timer = new Timer(TimerElapsed, null, 33, 33);
+                _lastClockUpdateUtc = DateTime.MinValue;
+                int timerInterval = Math.Max(10, RtdTimerIntervalMs);
+                _timer = new Timer(TimerElapsed, null, timerInterval, timerInterval);
                 log.Info("ServerStart complete");
                 return true;
             }
@@ -126,7 +132,7 @@ namespace CryptoRtdXll
                 try { _timer.Dispose(); } catch (Exception ex) { log.Warn(ex, "Timer dispose failed"); }
                 _timer = null;
                 // Wait briefly for an in-flight timer callback to finish.
-                DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+                DateTime deadline = DateTime.UtcNow.AddMilliseconds(300);
                 while (Volatile.Read(ref _timerBusy) != 0 && DateTime.UtcNow < deadline)
                     Thread.Sleep(10);
             }
@@ -157,6 +163,7 @@ namespace CryptoRtdXll
             {
                 _subMgr.Clear();
             }
+            try { CryptoFunctions.ClearCache(); } catch { }
             log.Info("ServerTerminate complete");
             RtdLog.Flush();
         }
@@ -237,6 +244,22 @@ namespace CryptoRtdXll
             return "ERROR: Unsupported field: " + RtdLog.SanitizeOneLine(field ?? string.Empty, 40);
         }
 
+        private static string ErrorLogSignature(string error)
+        {
+            if (string.IsNullOrEmpty(error)) return "empty";
+            if (error.StartsWith("ERROR: Unsupported field", StringComparison.OrdinalIgnoreCase)) return "Unsupported field";
+            if (error.StartsWith("ERROR: Invalid instrument", StringComparison.OrdinalIgnoreCase)) return "Invalid instrument";
+            if (error.StartsWith("ERROR: Invalid interval", StringComparison.OrdinalIgnoreCase)) return "Invalid interval";
+            if (error.StartsWith("ERROR: Invalid depth", StringComparison.OrdinalIgnoreCase)) return "Invalid depth";
+            if (error.StartsWith("ERROR: Invalid limit", StringComparison.OrdinalIgnoreCase)) return "Invalid limit";
+            if (error.StartsWith("ERROR: use CRYPTORTD_HISTORY", StringComparison.OrdinalIgnoreCase)) return "history limit > 1";
+            if (error.StartsWith("ERROR: subscribe failed", StringComparison.OrdinalIgnoreCase)) return "subscribe failed";
+            if (error.StartsWith("ERROR: Expected", StringComparison.OrdinalIgnoreCase))
+                return RtdLog.SanitizeOneLine(error, 80);
+            if (error.StartsWith("ERROR: Unknown", StringComparison.OrdinalIgnoreCase)) return "Unknown origin";
+            return "other validation error";
+        }
+
         private void ReleaseTopic(int topicId)
         {
             SubscriptionRoute route;
@@ -306,8 +329,14 @@ namespace CryptoRtdXll
                 string resultText = result as string;
                 if (resultText != null && resultText.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase))
                 {
-                    log.Warn("ConnectData topic={0} args=[{1}] -> {2} newValues={3}",
-                        topicId, argsText, RtdLog.DescribeValue(result), newValues);
+                    // Invalid-cell storms (e.g. hundreds of bad formulas) are
+                    // collapsed by error signature; the cell still gets the short ERROR.
+                    string signature = ErrorLogSignature(resultText);
+                    if (LogThrottle.Allow("connect-error|" + signature, 60000))
+                    {
+                        log.Warn("ConnectData topic={0} args=[{1}] -> {2} newValues={3}",
+                            topicId, argsText, RtdLog.DescribeValue(result), newValues);
+                    }
                 }
                 else
                 {
@@ -588,17 +617,23 @@ namespace CryptoRtdXll
             try
             {
                 if (_stopping) return;
-                bool dirty;
-                lock (_subMgr)
-                {
-                    dirty = _subMgr.IsDirty;
-                }
-                if (!dirty) return;
-
                 List<UpdatedValue> updates;
                 lock (_subMgr)
                 {
-                    _subMgr.Set(CLOCK, DateTime.Now);
+                    // CLOCK is refreshed at ~1 Hz even when there are no market
+                    // streams/dirty values (isolated =RTD("crypto",,"CLOCK")).
+                    if (_subMgr.HasPath(CLOCK))
+                    {
+                        DateTime utcNow = DateTime.UtcNow;
+                        int intervalMs = ClockRefreshMs > 0 ? ClockRefreshMs : 1000;
+                        if (_lastClockUpdateUtc == DateTime.MinValue ||
+                            (utcNow - _lastClockUpdateUtc).TotalMilliseconds >= intervalMs)
+                        {
+                            _subMgr.Set(CLOCK, DateTime.Now);
+                            _lastClockUpdateUtc = utcNow;
+                        }
+                    }
+                    if (!_subMgr.IsDirty) return;
                     updates = _subMgr.GetUpdatedValues();
                 }
 
@@ -623,8 +658,9 @@ namespace CryptoRtdXll
                     }
                     catch (Exception ex)
                     {
-                        RtdLog.For("Timer").Error(ex, "UpdateValue failed topic={0} value={1}",
-                            info.TopicId, RtdLog.DescribeValue(info.Value));
+                        if (LogThrottle.Allow("timer-update-error", 60000))
+                            RtdLog.For("Timer").Error(ex, "UpdateValue failed topic={0} value={1}",
+                                info.TopicId, RtdLog.DescribeValue(info.Value));
                     }
                 }
             }
@@ -720,6 +756,12 @@ namespace CryptoRtdXll
         }
 
         public bool IsDirty { get; private set; }
+
+        public bool HasPath(string path)
+        {
+            List<SubInfo> list;
+            return !string.IsNullOrEmpty(path) && _subByPath.TryGetValue(path, out list) && list.Count > 0;
+        }
 
         private void AddSub(SubInfo subInfo)
         {
@@ -826,7 +868,9 @@ namespace CryptoRtdXll
             if (value == null) return false;
             var s = value as string;
             if (s == null) return true;
-            return s.Length > 0 && s != UninitializedValue && s != UnsupportedField;
+            if (s.Length == 0 || s == UninitializedValue || s == UnsupportedField) return false;
+            if (s.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
         }
 
         private static string Clean(string component)
