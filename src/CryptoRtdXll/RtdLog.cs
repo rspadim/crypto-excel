@@ -262,7 +262,7 @@ namespace CryptoRtdXll
             if (string.IsNullOrWhiteSpace(config.NlogConfigRaw))
                 return null;
             string raw = config.NlogConfigRaw.Trim();
-            if (raw.IndexOf(' ') >= 0)
+            if (raw.IndexOf('\0') >= 0)
             {
                 warnings.Add("Invalid log.nlogConfig '" + SanitizeOneLine(raw, 160) + "': null character in path; using built-in logging");
                 return null;

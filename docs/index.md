@@ -1,4 +1,4 @@
-# Cotações de criptomoedas ao vivo no seu Excel
+﻿# Cotações de criptomoedas ao vivo no seu Excel
 
 **Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
@@ -137,12 +137,12 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
     ```
 
     - `log.level`: `Info` padrão; `Trace`, `Debug`, `Info`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`/`All`, `Information`, `Warning`, `Critical`, `None`/`Disabled` e `0`–`6`. Inválido → aviso + `Info`.
-    - `log.levels`: overrides por logger (objeto JSON, ex. `{"Rtd":"Debug","WebSocket":"Trace","BinanceNet":"Warn"}`), aceita `*`/`Rtd*`; padrão mais específico vence curinga, case-insensitive, duplicatas/desconhecidos geram aviso, `Off` silencia.
+    - `log.levels`: overrides por logger (objeto JSON, ex. `{"Rtd":"Debug","WebSocket":"Trace","BinanceNet":"Warn","HistoryUdf":"Debug"}`), aceita `*`/`Rtd*`; padrão mais específico vence curinga, case-insensitive, nomes de logger duplicados (inclusive só por caixa) geram aviso e o último vence, desconhecidos geram aviso, `Off` silencia.
     - `log.directory`: diretório do log; inválido/sem escrita → aviso + fallback `%LOCALAPPDATA%\CryptoRtd\logs`/`%TEMP%\CryptoRtd\logs`.
     - `log.nlogConfig`: XML NLog externo; validado estritamente (XML inválido, ausente, sem regras/targets ou sem `FileTarget` → aviso + fallback embutido). Quando válido, `${var:logDir}` aponta para o diretório de log e `LogFile` reflete o `FileTarget` customizado; trate como configuração confiável do usuário.
     - `binance.apiKey`/`binance.secret`: credenciais opcionais (dados públicos não exigem); incompletas → aviso e desabilitadas.
     - `historyRefreshSec`: cooldown da UDF volátil em segundos (inteiro 1..3600, default 10); inválido → aviso + 10.
-    - JSON inválido/tipos errados/chaves desconhecidas/valores fora da faixa geram avisos (logger `CryptoRtd.Config`, sempre gravados mesmo com `Off`/`Error`, e fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o Excel.
+    - JSON inválido/tipos errados/chaves desconhecidas/valores fora da faixa geram avisos (logger `CryptoRtd.Config`, sempre gravados mesmo com `Off`/`Error`, e fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o Excel. Chaves duplicadas em qualquer objeto, inclusive diferindo apenas por maiúsculas/minúsculas, geram aviso e usam os defaults (em `log.levels`, duplicata de nome de logger é resolvida pelo último com aviso).
 
     ### Configuração dos logs (detalhes)
 

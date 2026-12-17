@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -23,6 +23,10 @@ namespace CryptoRtd
         public const string GDAX = "GDAX";
         const string Endpoint = "wss://ws-feed.exchange.coinbase.com";
 
+        // Test seams (deterministic offline idle-disconnect/reconnect tests only).
+        internal static string EndpointOverrideForTests;
+        internal static Action BeforeIdleDisconnectForTests;
+
         static readonly HashSet<string> Fields = new HashSet<string>(StringComparer.Ordinal)
         {
             "BID", "BID_SIZE", "ASK", "ASK_SIZE", "LAST", "LAST_SIZE", "SIDE",
@@ -45,13 +49,15 @@ namespace CryptoRtd
         readonly Dictionary<string, Task> _retryTasks = new Dictionary<string, Task>(StringComparer.Ordinal);
         readonly Dictionary<string, CancellationTokenSource> _productCts = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
         readonly List<Task> _idleTasks = new List<Task>();
+        bool _idleDisconnectInProgress;
         volatile bool _stopped;
         volatile bool _started;
 
         public CoinbaseAdapter(SubscriptionManager subMgr)
         {
             _subMgr = subMgr;
-            _socket = new GdaxWebSocketClient(new Uri(Endpoint));
+            string endpoint = string.IsNullOrWhiteSpace(EndpointOverrideForTests) ? Endpoint : EndpointOverrideForTests;
+            _socket = new GdaxWebSocketClient(new Uri(endpoint));
             _socket.MessageReceived += OnMessage;
         }
 
@@ -140,7 +146,6 @@ namespace CryptoRtd
 
             string path = SubscriptionManager.FormatPath(COINBASE, string.Empty, product, field);
             bool startRetry = false;
-            bool needRestartSocket = false;
             lock (_sync)
             {
                 if (_stopped) return SubscriptionManager.UninitializedValue;
@@ -154,19 +159,18 @@ namespace CryptoRtd
                     _productPaths[product] = paths;
                 }
                 paths.Add(path);
+                // Start under _sync so an idle disconnect cannot interleave with a new subscribe.
+                if (_started && !_stopped && !_idleDisconnectInProgress && !_socket.IsRunning)
+                {
+                    try { _socket.Start(); } catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
+                }
                 if (!_subscribedProducts.Contains(product) && !_retryTasks.ContainsKey(product))
                 {
                     var pcts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                     _productCts[product] = pcts;
-                    if (_started && !_socket.IsRunning)
-                        needRestartSocket = true;
                     startRetry = true;
                     _retryTasks[product] = LaunchRetry(product, pcts);
                 }
-            }
-            if (needRestartSocket)
-            {
-                try { _socket.Start(); } catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
             }
             if (startRetry)
                 Log.Info("Subscribing Coinbase product={0}", product);
@@ -221,13 +225,34 @@ namespace CryptoRtd
                     {
                         try
                         {
-                            await _socket.UnsubscribeTickersAsync(closingProduct).ConfigureAwait(false);
-                            bool stillIdle;
-                            lock (_sync) { stillIdle = _productPaths.Count == 0; }
-                            if (stillIdle && !_stopped)
+                            await _socket.UnsubscribeTickersAsync(closingProduct, StillWanted).ConfigureAwait(false);
+                            bool doDisconnect = false;
+                            lock (_sync)
                             {
-                                Log.Info("Coinbase adapter idle; disconnecting socket");
-                                try { _socket.Disconnect(); } catch (Exception ex) { Log.Debug(ex, "Coinbase idle disconnect failed"); }
+                                if (!_stopped && _productPaths.Count == 0)
+                                {
+                                    _idleDisconnectInProgress = true;
+                                    doDisconnect = true;
+                                }
+                            }
+                            if (doDisconnect)
+                            {
+                                try
+                                {
+                                    Log.Info("Coinbase adapter idle; disconnecting socket");
+                                    var hook = BeforeIdleDisconnectForTests;
+                                    if (hook != null)
+                                    {
+                                        try { hook(); }
+                                        catch (Exception ex) { Log.Debug(ex, "Coinbase idle disconnect test hook failed"); }
+                                    }
+                                    try { _socket.Disconnect(); }
+                                    catch (Exception ex) { Log.Debug(ex, "Coinbase idle disconnect failed"); }
+                                }
+                                finally
+                                {
+                                    lock (_sync) { _idleDisconnectInProgress = false; }
+                                }
                             }
                         }
                         catch (Exception ex)
@@ -243,15 +268,37 @@ namespace CryptoRtd
                     lock (_sync)
                     {
                         _idleTasks.RemoveAll(t => t.IsCompleted);
-                        if (!idleTask.IsCompleted)
+                        if (!_stopped && !idleTask.IsCompleted)
                             _idleTasks.Add(idleTask);
                     }
                 }
                 else
                 {
-                    try { _socket.UnsubscribeTickers(toUnsubscribe); }
+                    try
+                    {
+                        var unsubTask = _socket.UnsubscribeTickersAsync(toUnsubscribe, StillWanted);
+                        var ignored = unsubTask.ContinueWith(t => { var ignoredEx = t.Exception; },
+                            TaskContinuationOptions.OnlyOnFaulted);
+                    }
                     catch (Exception ex) { Log.Debug(ex, "Coinbase unsubscribe failed product={0}", toUnsubscribe); }
                 }
+            }
+        }
+
+        private bool StillWanted(string product)
+        {
+            lock (_sync) { return _productPaths.ContainsKey(product); }
+        }
+
+        private async Task WaitForIdleDisconnect(CancellationToken token)
+        {
+            while (true)
+            {
+                lock (_sync)
+                {
+                    if (!_idleDisconnectInProgress) return;
+                }
+                await Task.Delay(10, token).ConfigureAwait(false);
             }
         }
 
@@ -272,18 +319,23 @@ namespace CryptoRtd
                     for (int attempt = 1; attempt <= maxAttempts; attempt++)
                     {
                         if (_stopped || token.IsCancellationRequested) return;
-                        bool stillWanted;
-                        lock (_sync)
-                        {
-                            stillWanted = _productPaths.ContainsKey(product);
-                        }
-                        if (!stillWanted) return;
-                        if (_started && !_stopped && !_socket.IsRunning)
-                        {
-                            try { _socket.Start(); } catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
-                        }
                         try
                         {
+                            // If an idle disconnect claimed the socket, wait until it finishes,
+                            // then re-check and restart the socket below if needed.
+                            await WaitForIdleDisconnect(token).ConfigureAwait(false);
+                            if (_stopped || token.IsCancellationRequested) return;
+                            bool stillWanted;
+                            lock (_sync)
+                            {
+                                stillWanted = _productPaths.ContainsKey(product);
+                                if (stillWanted && _started && !_stopped && !_idleDisconnectInProgress && !_socket.IsRunning)
+                                {
+                                    try { _socket.Start(); }
+                                    catch (Exception ex) { Log.Debug(ex, "Coinbase socket restart failed"); }
+                                }
+                            }
+                            if (!stillWanted) return;
                             Func<string, bool> desired = p =>
                             {
                                 lock (_sync) { return _productPaths.ContainsKey(p); }

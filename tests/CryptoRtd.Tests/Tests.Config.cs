@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -78,6 +78,26 @@ namespace CryptoRtd.Tests
             cfg = CryptoConfig.Current;
             Check("config duplicate JSON key warning", cfg.Warnings.Count > 0 && cfg.LogLevelRaw == "Info", cfg.Warnings.Count > 0 ? cfg.Warnings[0] : "");
 
+            // Duplicate JSON properties differing only by case at any level => warning + defaults.
+            string[] caseDuplicates =
+            {
+                "{\"log\":{\"level\":\"Debug\",\"directory\":\"logs-a\"},\"LOG\":{\"level\":\"Warn\"}}",
+                "{\"log\":{\"level\":\"Debug\",\"LEVEL\":\"Error\"},\"historyRefreshSec\":7}",
+                "{\"log\":{\"level\":\"Debug\"},\"binance\":{\"apiKey\":\"k1\",\"APIKEY\":\"k2\",\"secret\":\"s1\"}}"
+            };
+            foreach (string dup in caseDuplicates)
+            {
+                WriteConfig(cfgPath, dup);
+                SetAdapterConfig(cfgPath);
+                cfg = CryptoConfig.Current;
+                string dupWarns = string.Join("|", cfg.Warnings);
+                Check("config case-insensitive duplicate key warning+defaults " + dup.Length,
+                    cfg.ConfigFileFound && cfg.Warnings.Any(w => w.Contains("Duplicate key") && w.Contains("case-insensitive duplicate")) &&
+                    cfg.LogLevelRaw == "Info" && cfg.LogLevelsRaw.Count == 0 && cfg.HistoryRefreshSec == 10 &&
+                    cfg.BinanceApiKey == "" && cfg.BinanceSecret == "" && cfg.LogDirectoryRaw == null,
+                    dupWarns + " level=" + cfg.LogLevelRaw + " refresh=" + cfg.HistoryRefreshSec + " key=" + cfg.BinanceApiKey);
+            }
+
             // Wrong types + unknown keys + duplicate override + unknown logger + incomplete credentials.
             var wrong = new JObject();
             wrong["unknownTop"] = true;
@@ -142,6 +162,32 @@ namespace CryptoRtd.Tests
                 cfg = CryptoConfig.Current;
                 Check("config historyRefreshSec valid " + good, cfg.HistoryRefreshSec == Convert.ToInt32(good) && cfg.Warnings.Count == 0, "warnings=" + cfg.Warnings.Count);
             }
+
+            // N1: every production logger (including HistoryUdf) is known => no false Unknown logger warning.
+            string[] productionLoggers =
+            {
+                "AddIn", "Startup", "Server", "Rtd", "Subscription", "Timer",
+                "Binance", "BinanceFutures", "Coinbase", "HistoryUdf", "WebSocket", "BinanceNet",
+                "Config", "Unhandled", "UnobservedTask"
+            };
+            var known = (System.Collections.Generic.IEnumerable<string>)StaticField(typeof(CryptoConfig), "KnownLoggers");
+            var knownSet = new System.Collections.Generic.HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
+            var allLevels = new JObject();
+            foreach (string logger in productionLoggers) allLevels[logger] = "Debug";
+            WriteConfig(cfgPath, ConfigJson(@"C:\logs-dummy", "Info", allLevels, null, 5));
+            SetAdapterConfig(cfgPath);
+            cfg = CryptoConfig.Current;
+            Check("config all production loggers known (HistoryUdf no false warning)",
+                productionLoggers.All(knownSet.Contains) && cfg.Warnings.Count == 0 && cfg.LogLevelsRaw.Count == productionLoggers.Length,
+                "warnings=" + string.Join("|", cfg.Warnings) + " missing=" +
+                string.Join(",", productionLoggers.Where(l => !knownSet.Contains(l))));
+            WriteConfig(cfgPath, ConfigJson(@"C:\logs-dummy", "Info", new JObject { ["HistoryUdf"] = "Debug" }));
+            SetAdapterConfig(cfgPath);
+            cfg = CryptoConfig.Current;
+            Check("config HistoryUdf level override no warning",
+                cfg.Warnings.Count == 0 && cfg.LogLevelsRaw.Count == 1 &&
+                cfg.LogLevelsRaw[0].Key == "CryptoRtd.HistoryUdf" && cfg.LogLevelsRaw[0].Value == "Debug",
+                "warnings=" + string.Join("|", cfg.Warnings));
         }
 
         static void TestRtdLogConfigAndReinit()
@@ -279,6 +325,19 @@ namespace CryptoRtd.Tests
             RtdLog.Shutdown();
             string log11 = ReadLog(d10);
             Check("nlog AutoClose + later reinit log", log11.Contains("AutoClose (COM registration kept") && log11.Contains("after-autoclose-marker"), log11);
+
+            // 12) HistoryUdf logger override is honored without a false Unknown logger warning.
+            string d12 = Path.Combine(root, "history-udf");
+            string c12 = Path.Combine(root, "history-udf.json");
+            WriteConfig(c12, ConfigJson(d12, "Info", new JObject { ["HistoryUdf"] = "Debug" }));
+            ApplyRtdLogConfig(c12);
+            RtdLog.For("HistoryUdf").Debug("history-udf-debug-marker");
+            RtdLog.For("HistoryUdf").Trace("history-udf-trace-hidden");
+            RtdLog.Shutdown();
+            string log12 = ReadLog(d12);
+            Check("nlog HistoryUdf debug override without false warning",
+                log12.Contains("history-udf-debug-marker") && !log12.Contains("history-udf-trace-hidden") &&
+                !log12.Contains("Unknown logger"), log12);
         }
     }
 }

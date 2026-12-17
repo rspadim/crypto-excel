@@ -1,4 +1,4 @@
-# CryptoRtd XLL
+﻿# CryptoRtd XLL
 
 [![Build & Release](https://github.com/rspadim/crypto-excel/actions/workflows/build.yml/badge.svg)](https://github.com/rspadim/crypto-excel/actions/workflows/build.yml)
 [![Deploy Pages](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml/badge.svg)](https://github.com/rspadim/crypto-excel/actions/workflows/pages.yml)
@@ -82,13 +82,13 @@ Se nenhum existir, os defaults embutidos são usados (o add-in não cria o arqui
 | Chave | Default | Descrição |
 | --- | --- | --- |
 | `log.level` | `Info` | Nível global: `Trace`, `Debug`, `Info`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`/`All`, `Information`, `Warning`, `Critical`, `None`/`Disabled` e `0`–`6`. Inválido → aviso + `Info`. |
-| `log.levels` | `{}` | Objeto `{"Logger":"Nivel"}`; nomes relativos a `CryptoRtd.` (`Rtd`, `WebSocket`, `BinanceNet`, `Startup`, etc.) ou `CryptoRtd.*`; aceita curingas (`Rtd*`, `*`). **O padrão mais específico vence o curinga** (ex.: `{"*":"Off","Rtd":"Trace"}` mantém `Rtd`), case-insensitive; duplicatas/desconhecidos geram aviso. |
+| `log.levels` | `{}` | Objeto `{"Logger":"Nivel"}`; nomes relativos a `CryptoRtd.` (`Rtd`, `WebSocket`, `BinanceNet`, `HistoryUdf`, `Startup`, etc.) ou `CryptoRtd.*`; aceita curingas (`Rtd*`, `*`). **O padrão mais específico vence o curinga** (ex.: `{"*":"Off","Rtd":"Trace"}` mantém `Rtd`), case-insensitive; nomes de logger duplicados (inclusive só por caixa) geram aviso e o último vence; loggers desconhecidos geram aviso. |
 | `log.directory` | `%LOCALAPPDATA%\CryptoRtd\logs` | Diretório alternativo do log. Inválido/sem escrita → aviso + fallback (`%LOCALAPPDATA%\CryptoRtd\logs`, depois `%TEMP%\CryptoRtd\logs`). |
 | `log.nlogConfig` | vazio | Caminho de um `NLog.config` XML padrão. Validado estritamente: XML inválido, arquivo ausente, caminho inválido, sem regras/targets ou **sem `FileTarget`** → aviso + fallback embutido. Quando válido, `${var:logDir}` aponta para o diretório de log e `LogFile` reflete o `FileTarget` customizado. Trate o XML como configuração confiável do usuário. |
 | `binance.apiKey` / `binance.secret` | vazios | Credenciais opcionais da Binance (dados públicos não exigem). Se apenas uma for preenchida → aviso e credenciais desabilitadas. |
 | `historyRefreshSec` | `10` | Cooldown (segundos, inteiro `1..3600`) de atualização real da UDF volátil `CRYPTORTD_HISTORY_VOLATILE`. Valores inválidos → aviso + `10`. |
 
-Validação: JSON ausente usa defaults; JSON inválido (sintaxe, chave duplicada, raiz não-objeto), tipos errados, chaves desconhecidas e valores fora da faixa geram avisos no log (logger `CryptoRtd.Config`, sempre gravados mesmo com nível `Off`/`Error`, além de fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o add-in. **Não há variáveis de ambiente de configuração**; apenas variáveis de sistema do Windows (`LOCALAPPDATA`, `TEMP`) são usadas para caminhos padrão e expansão opcional em `log.directory`/`log.nlogConfig`.
+Validação: JSON ausente usa defaults; JSON inválido (sintaxe, raiz não-objeto, chave duplicada inclusive quando difere só por maiúsculas/minúsculas em qualquer objeto — nesse caso são usados os defaults), tipos errados, chaves desconhecidas e valores fora da faixa geram avisos no log (logger `CryptoRtd.Config`, sempre gravados mesmo com nível `Off`/`Error`, além de fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o add-in. **Não há variáveis de ambiente de configuração**; apenas variáveis de sistema do Windows (`LOCALAPPDATA`, `TEMP`) são usadas para caminhos padrão e expansão opcional em `log.directory`/`log.nlogConfig`.
 
 Os logs ficam em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (configurável por `log.directory`):
 

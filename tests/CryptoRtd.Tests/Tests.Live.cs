@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -37,7 +37,7 @@ namespace CryptoRtd.Tests
                     Skip("live CRYPTORTD_HISTORY network", "offline or Binance API unavailable (result=" + (result == null ? "null" : result.ToString()) + ")");
                     return;
                 }
-                Check("live CRYPTORTD_HISTORY returns table >255 chars",
+                Check("live CRYPTORTD_HISTORY returns table header/types/rows",
                     matrix.GetLength(0) >= 2 && matrix.GetLength(1) == 7 &&
                     (string)matrix[0, 0] == "SYMBOL" && (string)matrix[0, 1] == "TRADE_ID" &&
                     (string)matrix[0, 2] == "PRICE" && (string)matrix[0, 3] == "QUANTITY" &&

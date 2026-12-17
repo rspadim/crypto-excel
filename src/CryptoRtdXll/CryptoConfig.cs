@@ -29,7 +29,7 @@ namespace CryptoRtdXll
         static readonly HashSet<string> KnownLoggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "AddIn", "Startup", "Server", "Rtd", "Subscription", "Timer",
-            "Binance", "BinanceFutures", "Coinbase", "WebSocket", "BinanceNet",
+            "Binance", "BinanceFutures", "Coinbase", "HistoryUdf", "WebSocket", "BinanceNet",
             "Config", "Unhandled", "UnobservedTask"
         };
 
@@ -139,6 +139,43 @@ namespace CryptoRtdXll
             }
         }
 
+        static void FindCaseInsensitiveDuplicates(JObject obj, string context, List<string> warnings)
+        {
+            var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string display = string.IsNullOrEmpty(context) ? "config.json" : context;
+            foreach (var prop in obj.Properties())
+            {
+                string first;
+                if (seen.TryGetValue(prop.Name, out first))
+                {
+                    warnings.Add("Duplicate key '" + CleanKey(prop.Name) + "' in " + CleanKey(display) +
+                        " (case-insensitive duplicate of '" + CleanKey(first) + "'); using defaults");
+                }
+                else
+                {
+                    seen[prop.Name] = prop.Name;
+                }
+
+                string childContext = string.IsNullOrEmpty(context) ? prop.Name : context + "." + prop.Name;
+                // Logger names in log.levels have their own case-insensitive last-wins handling.
+                bool isLevelsObject = string.Equals(context, "log", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(prop.Name, "levels", StringComparison.OrdinalIgnoreCase);
+                var childObj = prop.Value as JObject;
+                if (childObj != null && !isLevelsObject)
+                    FindCaseInsensitiveDuplicates(childObj, childContext, warnings);
+                var childArray = prop.Value as JArray;
+                if (childArray != null)
+                {
+                    foreach (var item in childArray)
+                    {
+                        var itemObj = item as JObject;
+                        if (itemObj != null)
+                            FindCaseInsensitiveDuplicates(itemObj, childContext + "[]", warnings);
+                    }
+                }
+            }
+        }
+
         static JObject GetObject(JObject parent, string name, string context, List<string> warnings)
         {
             JToken token;
@@ -231,6 +268,14 @@ namespace CryptoRtdXll
             catch (Exception ex)
             {
                 result.Warnings.Add("Invalid config.json '" + RtdLog.SanitizeOneLine(path, 240) + "': " + RtdLog.ErrorText(ex) + "; using defaults");
+                return result;
+            }
+
+            var duplicateWarnings = new List<string>();
+            FindCaseInsensitiveDuplicates(root, "", duplicateWarnings);
+            if (duplicateWarnings.Count > 0)
+            {
+                result.Warnings.AddRange(duplicateWarnings);
                 return result;
             }
 

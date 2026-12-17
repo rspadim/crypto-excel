@@ -564,7 +564,7 @@ namespace CryptoRtd
             var ignored = UnsubscribeTickersAsync(product);
         }
 
-        public async Task UnsubscribeTickersAsync(string product)
+        public async Task UnsubscribeTickersAsync(string product, Func<string, bool> stillWanted = null)
         {
             if (string.IsNullOrWhiteSpace(product)) return;
             string normalized = product.Trim().ToUpperInvariant();
@@ -575,6 +575,11 @@ namespace CryptoRtd
             catch { return; }
             try
             {
+                if (stillWanted != null && stillWanted(normalized))
+                {
+                    Log.Debug("Gdax unsubscribe skipped: product wanted again product={0}", normalized);
+                    return;
+                }
                 bool wasKnown;
                 lock (_instrumentsLock)
                 {
