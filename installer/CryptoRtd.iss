@@ -392,9 +392,21 @@ begin
 end;
 
 // ---- COM registration cleanup (Excel-DNA/CryptoRtd) ------------------------
+function IsOurCryptoProgId(const Root: Integer; const ClassPrefix: String): Boolean;
+var
+  V: String;
+begin
+  Result := False;
+  if RegQueryStringValue(Root, ClassPrefix + 'crypto', 'CLSID', V) then
+    Result := (CompareText(V, Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125)) = 0)
+      or (CompareText(V, Chr(123) + '6CB82B03-9067-350B-B12E-AC69C8499FD7' + Chr(125)) = 0);
+end;
+
 procedure DeleteComKeysForRoot(const Root: Integer; const ClassPrefix: String);
 begin
-  RegDeleteKeyIncludingSubkeys(Root, ClassPrefix + 'crypto');
+  // Only remove ProgId "crypto" when it still points to one of our CLSIDs.
+  if IsOurCryptoProgId(Root, ClassPrefix) then
+    RegDeleteKeyIncludingSubkeys(Root, ClassPrefix + 'crypto');
   RegDeleteKeyIncludingSubkeys(Root, ClassPrefix + 'CLSID\' +
     Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125));
   // Legacy auto-generated CLSID used by builds without an explicit [Guid].
@@ -425,7 +437,8 @@ begin
         if CompareText(Copy(SubKey, Length(SubKey) - 7, 8), '_Classes') = 0 then
         begin
           Classes := SubKey + '\';
-          RegDeleteKeyIncludingSubkeys(HKU, Classes + 'crypto');
+          if IsOurCryptoProgId(HKU, Classes) then
+            RegDeleteKeyIncludingSubkeys(HKU, Classes + 'crypto');
           RegDeleteKeyIncludingSubkeys(HKU, Classes + 'CLSID\' +
             Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125));
           RegDeleteKeyIncludingSubkeys(HKU, Classes + 'CLSID\' +
