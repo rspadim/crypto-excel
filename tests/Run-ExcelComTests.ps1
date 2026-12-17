@@ -106,16 +106,17 @@ function Release-Com($o) {
 
 function Close-OwnExcel($ctx) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $ph = [ordered]@{}
-  try { if ($ctx.Workbook) { $ctx.Workbook.Close($false) } } catch {}
+  $ph = [ordered]@{ CloseError = ''; QuitError = '' }
+  try { if ($ctx.Workbook) { Invoke-ComRetry { $ctx.Workbook.Close($false) } | Out-Null } } catch { $ph.CloseError = $_.Exception.Message }
   $ph.WbCloseMs = $sw.ElapsedMilliseconds
   Release-Com $ctx.Workbook; $ctx.Workbook = $null
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
   $ph.Gc1Ms = $sw.ElapsedMilliseconds - $ph.WbCloseMs
-  try { $ctx.Excel.Quit() } catch {}
+  try { Invoke-ComRetry { $ctx.Excel.Quit() } | Out-Null } catch { $ph.QuitError = $_.Exception.Message }
   $ph.QuitMs = $sw.ElapsedMilliseconds
   Release-Com $ctx.Excel; $ctx.Excel = $null
-  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+  $ph.ReleaseMs = $sw.ElapsedMilliseconds - $ph.QuitMs
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
   $ph.Gc2Ms = $sw.ElapsedMilliseconds - $ph.QuitMs
   $p = Get-Process -Id $ctx.Pid -ErrorAction SilentlyContinue
   $killed = $false
@@ -129,12 +130,12 @@ function Close-OwnExcel($ctx) {
   return [pscustomobject]@{ CloseMs = $sw.ElapsedMilliseconds; Killed = $killed; Phases = $ph }
 }
 
-function Invoke-ComRetry([scriptblock]$action, [int]$attempts = 30) {
+function Invoke-ComRetry([scriptblock]$action, [int]$attempts = 60) {
   for ($retryAttempt = 0; $retryAttempt -lt $attempts; $retryAttempt++) {
     try { return (& $action) }
     catch {
       $msg = $_.Exception.Message
-      if ($retryAttempt -eq ($attempts - 1) -or $msg -notmatch '0x80010001|0x8001010A|rejeitad|rejected') { throw }
+      if ($retryAttempt -eq ($attempts - 1) -or $msg -notmatch '0x80010001|0x8001010A|0x800AC472|rejeitad|rejected|busy|ocupad') { throw }
       Start-Sleep -Milliseconds 100
     }
   }
@@ -348,7 +349,7 @@ function Run-FanoutScenario {
     $res.formulas = $formulas.Count; $res.fillMs = $sw.ElapsedMilliseconds; $res.ready = $ready; $res.errors = $errors; $res.log = $stats
     Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     $res.close = Close-OwnExcel $ctx; $ctx = $null
-    Add-Check 'fanout' 'fast close' ($res.close.CloseMs -lt 8000 -and -not $res.close.Killed) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed) phases=$($res.close.Phases | ConvertTo-Json -Compress)")
+    Add-Check 'fanout' 'fast close' ($res.close.CloseMs -lt 8000 -and -not $res.close.Killed -and -not $res.close.Phases.QuitError -and -not $res.close.Phases.CloseError) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed) phases=$($res.close.Phases | ConvertTo-Json -Compress)")
   } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
   return $res
 }
