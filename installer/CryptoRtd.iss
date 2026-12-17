@@ -92,6 +92,21 @@ Name: "excelautoload"; Description: "{cm:TaskAutoLoadDesc}"; GroupDescription: "
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{uninstallexe}"; Comment: "Uninstall {#AppName}"
 
+[InstallDelete]
+; Remove loose managed DLLs from legacy/dev installs in the destination folder:
+; they can shadow the assemblies packed inside the self-contained XLL.
+Type: files; Name: "{app}\CryptoRtd.dll"
+Type: files; Name: "{app}\CryptoRtd.pdb"
+Type: files; Name: "{app}\Binance.Net.dll"
+Type: files; Name: "{app}\Binance.Net.pdb"
+Type: files; Name: "{app}\CryptoExchange.Net.dll"
+Type: files; Name: "{app}\CryptoExchange.Net.pdb"
+Type: files; Name: "{app}\Newtonsoft.Json.dll"
+Type: files; Name: "{app}\Newtonsoft.Json.xml"
+Type: files; Name: "{app}\WebSocket4Net.dll"
+Type: files; Name: "{app}\SuperSocket.ClientEngine.dll"
+Type: files; Name: "{app}\NLog.dll"
+
 [Files]
 ; Both packed XLLs are self-contained (Excel-DNA packs every managed dependency);
 ; the post-install step keeps only the one matching the installed Office bitness.
