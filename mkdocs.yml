@@ -1,9 +1,8 @@
-site_name: CryptoRtd XLL
+site_name: CryptoRtd
 site_url: https://rspadim.github.io/crypto-excel/
-site_description: Add-in Excel em XLL único para cotações Binance (spot e futuros) e Coinbase em tempo real via RTD.
+site_description: Cotações de criptomoedas ao vivo no Excel. Baixe o instalador, abra a planilha pronta e pronto — sem programar.
 repo_url: https://github.com/rspadim/crypto-excel
-repo_name: rspadim/crypto-excel
-edit_uri: edit/main/docs/
+repo_name: GitHub
 
 theme:
   name: material
@@ -24,7 +23,6 @@ theme:
   features:
     - navigation.top
     - content.code.copy
-    - content.action.edit
 
 markdown_extensions:
   - admonition

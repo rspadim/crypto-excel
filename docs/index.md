@@ -1,131 +1,115 @@
-# CryptoRtd XLL
+# Cotações de criptomoedas ao vivo no seu Excel
 
-**Cotações da Binance (spot e futuros) e Coinbase em tempo real no Excel, em um único arquivo `.xll`.**
+**Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
-**Versão atual: [v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1)** — logs de diagnóstico, Coinbase e Binance Futures.
+[Baixar instalador para Windows](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe){ .md-button .md-button--primary }
+[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtd-Sample.xlsx){ .md-button }
 
-[Baixar instalador v1.1.1](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe){ .md-button .md-button--primary }
-[Baixar XLL 64 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll){ .md-button }
-[Baixar XLL 32 bits](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll){ .md-button }
-[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx){ .md-button }
-[Ver no GitHub](https://github.com/rspadim/crypto-excel){ .md-button }
+**Versão 1.1.1** · Excel 64 ou 32 bits · Não precisa de administrador
 
 ---
 
-## Por que usar
+## Como começar em 3 passos
 
-- **Um arquivo só:** o `.xll` (Excel-DNA) carrega dentro dele `Binance.Net`, `CryptoExchange.Net`, `Newtonsoft.Json`, `WebSocket4Net`, `SuperSocket.ClientEngine` e `NLog`.
-- **Sem servidor intermediário:** conexão direta via WebSocket com a Binance usando a função `RTD()` nativa do Excel.
-- **Sem admin:** o instalador é por usuário e o add-in registra o necessário em `HKCU`.
-- **Atualização automática:** os valores mudam sozinhos conforme os dados chegam da Binance.
-- **Instalador Inno Setup:** detecta Office 64/32 bits, registra o auto-load no Excel, inclui planilha de exemplo e desinstalador limpo.
+1. **Baixe o instalador** e abra o arquivo `CryptoRtdSetup-1.1.1.exe`.
+2. **Siga o assistente até o final.** O instalador reconhece sozinho se o seu Excel é 64 ou 32 bits e deixa o CryptoRtd pronto para carregar.
+3. **Abra a planilha de exemplo** (marque a opção no final do instalador ou abra `CryptoRtd-Sample.xlsx`). As cotações aparecem e passam a se atualizar sozinhas.
 
-!!! info "Baseado no crypto-rtd"
-    Este projeto deriva do [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com correções no servidor RTD, migração para .NET Framework 4.8 e empacotamento como XLL único no estilo do [`RedisExcel`](https://github.com/rspadim/RedisExcel).
+!!! tip "Quero ver outro par de criptomoedas"
+    Na planilha de exemplo, altere o símbolo na célula **B4** (por exemplo, `BTCUSDT`, `ETHUSDT` ou `SOLUSDT`) e pressione **Enter**. O resto da planilha é atualizado automaticamente.
 
-## Download (v1.1.1)
+## O que você recebe
 
-| Arquivo | Link direto | Link estável (sempre a última release) |
-| --- | --- | --- |
-| Instalador (detecta Office 64/32 bits) | [`CryptoRtdSetup-1.1.1.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
-| XLL Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
-| XLL Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
-| Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
+- **Planilha pronta:** não precisa montar fórmulas nem conhecer programação.
+- **Cotações ao vivo:** compra, venda, spread, máxima, mínima, volume, variação, profundidade do livro e candles.
+- **Atualização automática:** os valores mudam conforme o mercado, sem precisar clicar em nada.
+- **Sem conta nem API:** são dados públicos de mercado; não é preciso criar conta na exchange nem informar chaves.
+- **Vários mercados:** Binance Spot, Binance Futures (USDⓈ-M e COIN-M) e Coinbase.
+- **Funciona no seu Excel:** Excel 64 ou 32 bits em Windows 10/11 (o .NET Framework 4.8 necessário já vem com o Windows).
 
-Notas da versão: [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [release v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1).
+## Dúvidas frequentes
 
-## Instalação
+### Preciso saber criar fórmulas ou programar?
 
-### Instalador (recomendado)
+Não. A planilha de exemplo já vem pronta. Se quiser criar suas próprias fórmulas, os detalhes estão no final desta página.
 
-1. Baixe o [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe).
-2. Execute o instalador e escolha a pasta (padrão `C:\CryptoRtd`).
-3. Ao final, marque para abrir a planilha de exemplo e veja os valores ao vivo.
+### Apareceu `#N/A` ou os valores não atualizam?
 
-Requisitos: Windows + Excel 64 ou 32 bits + .NET Framework 4.8.
+1. Feche e abra o Excel novamente.
+2. Confira em **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir...** se o `CryptoRtdXll64-packed.xll` (ou `CryptoRtdXll-packed.xll` no Excel 32 bits) está marcado.
+3. Se a planilha abriu em **Modo de Exibição Protegido**, clique em **Habilitar Edição**.
+4. Se o problema continuar, feche o Excel e envie o arquivo de log (veja abaixo).
 
-Instalação silenciosa:
+### Onde fica o log para pedir ajuda?
 
-```powershell
-CryptoRtdSetup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+O CryptoRtd grava um histórico simples (sem dados de mercado contínuos) em:
+
+```text
+%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log
 ```
 
-### Manual
+Para pedir suporte, feche o Excel e envie esse arquivo `cryptortd.log` (e a pasta `archive`, se existir) junto com uma descrição do que aconteceu. Ele não cresce sem controle: é rotacionado a cada 10 MB/dia e mantém apenas os últimos 10 dias.
 
-1. Baixe o XLL certo para o seu Excel:
-   - 64 bits: [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll)
-   - 32 bits: [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll)
-2. No Excel: **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir → Procurar...** e selecione o `.xll`.
+### Preciso pagar algo ou ter conta na Binance/Coinbase?
 
-## Fórmulas
+Não. O CryptoRtd é gratuito e de código aberto (licença MIT), exibe dados públicos de mercado e não exige cadastro nem chaves de API.
 
-```excel
-=RTD("crypto",,"BINANCE","BTCUSDT","BID")
-=RTD("crypto",,"BINANCE","BTCUSDT","ASK")
-=RTD("crypto",,"BINANCE","BTCUSDT","SPREAD")
-=RTD("crypto",,"BINANCE_DEPTH","BTCUSDT","BID_DEPTH",0)
-=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",0,"CLOSE")
-=RTD("crypto",,"BINANCE_TRADE","BTCUSDT","PRICE")
-=RTD("crypto",,"CLOCK")
-```
+### Como desinstalar?
 
-### Origens e campos
+Em **Configurações → Aplicativos → Aplicativos instalados**, procure **CryptoRtd** e clique em **Desinstalar** (ou use o atalho de desinstalação no Menu Iniciar). O Excel deve estar fechado.
 
-| Origem | Sintaxe | Campos testados |
-| --- | --- | --- |
-| `BINANCE` | `=RTD("crypto",,"BINANCE",simbolo,campo)` | `BID`, `ASK`, `SPREAD`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `BID_SIZE`, `ASK_SIZE`, `FIRST_ID`, `LAST_ID`, `VWAP`, `PRICE_CHANGE`, `PRICE%`, `TRADES` |
-| `BINANCE_DEPTH` | `=RTD("crypto",,"BINANCE_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` 0–9) |
-| `BINANCE_CANDLE` | `=RTD("crypto",,"BINANCE_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME` |
-| `BINANCE_TRADE` | `=RTD("crypto",,"BINANCE_TRADE",simbolo,campo)` | `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `IGNORE`, `SYMBOL` |
-| `COINBASE` | `=RTD("crypto",,"COINBASE",simbolo,campo)` | `BID`, `ASK`, `BID_SIZE`, `ASK_SIZE`, `LAST`, `LAST_SIZE`, `SIDE`, `OPEN`, `HIGH`, `LOW`, `VOL`, `VOL_30D`, `TRADE_ID`, `TIME`, `SYMBOL` (`BTC-USD`) |
-| `BINANCE_FUTURES` | `=RTD("crypto",,"BINANCE_FUTURES",simbolo,campo)` | `BID`, `ASK`, `LAST`, `HIGH`, `LOW`, `VOL`, `QUOTE_VOL`, `PRICE_CHANGE`, `PRICE%`, `SPREAD`, `MARK_PRICE`, `INDEX_PRICE`, `FUNDING_RATE`, `NEXT_FUNDING_TIME`, `SETTLE_PRICE` |
-| `BINANCE_FUTURES_DEPTH` | `=RTD("crypto",,"BINANCE_FUTURES_DEPTH",simbolo,campo,depth)` | `BID_DEPTH`, `ASK_DEPTH`, `BID_DEPTH_SIZE`, `ASK_DEPTH_SIZE` (`depth` 0–9) |
-| `BINANCE_FUTURES_CANDLE` | `=RTD("crypto",,"BINANCE_FUTURES_CANDLE",simbolo,intervalo,campo)` | `OPEN`, `HIGH`, `LOW`, `CLOSE`, `OPEN_TIME`, `CLOSE_TIME`, `FINAL`, `VOL`, `QUOTE_VOL`, `TRADES`, `TAKE_BUY_VOL`, `TAKE_BUY_QUOTE_VOL`, `INTERVAL`, `EVENT`, `EVENT_TIME` |
-| `BINANCE_FUTURES_TRADE` | `=RTD("crypto",,"BINANCE_FUTURES_TRADE",simbolo,campo)` | `PRICE`, `QUANTITY`, `TRADE_TIME`, `FIRST_ID`, `LAST_ID`, `BUYER_IS_MAKER`, `TRADE_ID`, `SYMBOL` |
-| `CLOCK` | `=RTD("crypto",,"CLOCK")` | relógio interno atualizado junto com os dados |
+---
 
-`intervalo` em `BINANCE_CANDLE`: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d.
+## Para usuários avançados
 
-!!! warning "Limitações"
-    - `COINBASE` usa o feed público `wss://ws-feed.exchange.coinbase.com` (`GDAX` é alias legado). `BINANCE_FUTURES*` cobre USDⓈ-M; `BINANCE_FUTURES_COIN*` cobre COIN-M.
-    - Campos não implementados retornam `<?>` ou `<!>`.
-    - `BINANCE_24H` e `BINANCE_HISTORY` existem no código legado, mas não foram validados.
+??? note "Detalhes técnicos: fórmulas, logs, instalação manual e créditos"
 
-## Logs e diagnóstico
+    ### Downloads
 
-O XLL grava um log de diagnóstico com NLog em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log`.
+    | Arquivo | Versão 1.1.1 | Sempre a última versão |
+    | --- | --- | --- |
+    | Instalador (detecta Excel 64/32 bits) | [`CryptoRtdSetup-1.1.1.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdSetup-1.1.1.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
+    | XLL para Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
+    | XLL para Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
+    | Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.1.1/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
 
-- **Rotação e disco:** diária e a cada **10 MB**; arquivos anteriores em `%LOCALAPPDATA%\CryptoRtd\logs\archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (limite ~110 MB). Dados de mercado contínuos não são gravados em `Info` (apenas assinatura, primeiro valor e avisos/erros).
-- **`CRYPTORTD_LOG_LEVEL`:** nível global (`Info` padrão; `Trace`, `Debug`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`, `Warning`, `Critical`, `None` e `0`–`6`).
-- **`CRYPTORTD_LOG_LEVELS`:** overrides por logger, ex.: `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn;Startup=Off` (nomes relativos a `CryptoRtd.`, aceita `*`; `Off` silencia).
-- **`CRYPTORTD_LOG_DIR`:** diretório alternativo.
-- **`CRYPTORTD_NLOG_CONFIG`:** caminho de um `NLog.config` XML padrão (ou `%LOCALAPPDATA%\CryptoRtd\NLog.config`), que substitui a configuração embutida; `${var:logDir}` aponta para o diretório de log.
-- Registra `AutoOpen`/`AutoClose`, `ServerStart`/`ServerTerminate`, `ConnectData`/`DisconnectData`, eventos/erros de WebSocket, falhas de subscribe, exceções e `First value path=...` no primeiro valor de cada assinatura. Múltiplos Excel abertos compartilham o log (`pid=` em cada linha).
-- Se a célula mostrar `#N/A`/`N/A`/`<?>`, reproduza, feche o Excel e envie o `cryptortd.log`. Sem log significa que o XLL não foi carregado pelo Excel.
+    Instalação silenciosa:
 
-## O que mudou em relação ao original
+    ```powershell
+    CryptoRtdSetup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="C:\CryptoRtd"
+    ```
 
-- Empacotamento XLL Excel-DNA com todas as DLLs dentro do `.xll`.
-- Credenciais `BINANCE_API_KEY` / `BINANCE_SECRET` deixam de ser obrigatórias para dados públicos.
-- Correção da sintaxe/parse de `BINANCE_CANDLE` (`origin, instrument, interval, field` e também a ordem antiga).
-- Correção do parse numérico de `depth`/`interval`.
-- .NET Framework 4.8, dependências vendorizadas, `Newtonsoft.Json` 13.0.3 e NLog 5.4.0.
-- Adaptadores Coinbase (`COINBASE`/`GDAX`) e Binance Futures USDⓈ-M/COIN-M (`BINANCE_FUTURES*`/`BINANCE_FUTURES_COIN*`).
-- Log de diagnóstico em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (rotação diária/10 MB, retenção de 10 dias).
-- Instalador Inno Setup, planilha de exemplo, CI/CD e esta página.
+    Instalação manual do XLL: baixe o arquivo compatível com o seu Excel e abra-o em **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir... → Procurar...**.
 
-## Build e CI/CD
+    ### Fórmulas
 
-```powershell
-dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release
-iscc "/DAppVersion=1.1.1" "installer\CryptoRtd.iss"
-```
+    ```excel
+    =RTD("crypto",,"BINANCE","BTCUSDT","BID")
+    =RTD("crypto",,"BINANCE","BTCUSDT","ASK")
+    =RTD("crypto",,"BINANCE","BTCUSDT","SPREAD")
+    =RTD("crypto",,"BINANCE_DEPTH","BTCUSDT","BID_DEPTH",0)
+    =RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",0,"CLOSE")
+    =RTD("crypto",,"BINANCE_TRADE","BTCUSDT","PRICE")
+    =RTD("crypto",,"COINBASE","BTC-USD","BID")
+    =RTD("crypto",,"BINANCE_FUTURES","BTCUSDT","MARK_PRICE")
+    =RTD("crypto",,"CLOCK")
+    ```
 
-O GitHub Actions compila e empacota em todo push/PR, gera o instalador, publica artefatos e cria a release automaticamente em tags `v*`. A página é publicada no GitHub Pages a cada alteração em `docs/` ou `mkdocs.yml`.
+    Origens: `BINANCE`, `BINANCE_DEPTH`, `BINANCE_CANDLE`, `BINANCE_TRADE`, `BINANCE_FUTURES` (+ `_DEPTH`, `_CANDLE`, `_TRADE`), `BINANCE_FUTURES_COIN` (+ `_DEPTH`, `_CANDLE`, `_TRADE`), `COINBASE` (alias `GDAX`) e `CLOCK`. Intervalos de candle: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d.
 
-## Créditos
+    Lista completa de campos, origens e observações: [`README.md`](https://github.com/rspadim/crypto-excel/blob/main/README.md). Campos não implementados retornam `<?>` ou `<!>`.
 
-- [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) — Filip Frącz / Marc Deveaux (MIT)
-- [`mdvx/Binance.Net`](https://github.com/mdvx/Binance.Net) e [`mdvx/CryptoExchange.Net`](https://github.com/mdvx/CryptoExchange.Net) — forks de JKorf (MIT)
-- [Excel-DNA](https://excel-dna.net/) — Govert van Drimmelen (zlib)
-- [`rspadim/RedisExcel`](https://github.com/rspadim/RedisExcel) — referência de instalador/CI/CD (MIT)
+    ### Configuração dos logs
+
+    - Arquivo: `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (rotação diária e a cada 10 MB; retenção de 10 dias / 10 arquivos em `archive\`, limite ~110 MB).
+    - `CRYPTORTD_LOG_LEVEL`: nível global (`Info` padrão; `Trace`, `Debug`, `Warn`, `Error`, `Fatal`, `Off`; aliases `Verbose`, `Warning`, `Critical`, `None` e `0`–`6`).
+    - `CRYPTORTD_LOG_LEVELS`: overrides por logger, ex.: `Rtd=Debug;WebSocket=Trace;BinanceNet=Warn;Startup=Off` (aceita `*`; `Off` silencia).
+    - `CRYPTORTD_LOG_DIR`: diretório alternativo do log.
+    - `CRYPTORTD_NLOG_CONFIG`: caminho de um `NLog.config` XML padrão (ou `%LOCALAPPDATA%\CryptoRtd\NLog.config`), que substitui a configuração embutida; `${var:logDir}` aponta para o diretório de log.
+    - Dados de mercado contínuos não são gravados em `Info`: somente assinatura, primeiro valor por assinatura e avisos/erros.
+
+    ### Versão, código e licenças
+
+    Versão atual: [v1.1.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.1.1) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel).
+
+    Licença MIT. Créditos: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux), forks `mdvx/Binance.Net` e `mdvx/CryptoExchange.Net`, [Excel-DNA](https://excel-dna.net/) e [NLog](https://nlog-project.org/).
