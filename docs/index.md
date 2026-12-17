@@ -1,17 +1,17 @@
-# Cotações de criptomoedas ao vivo no seu Excel
+﻿# Cotações de criptomoedas ao vivo no seu Excel
 
 **Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
-[Baixar instalador para Windows](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtdSetup-1.2.0.exe){ .md-button .md-button--primary }
-[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtd-Sample.xlsx){ .md-button }
+[Baixar instalador para Windows](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtdSetup-1.2.1.exe){ .md-button .md-button--primary }
+[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtd-Sample.xlsx){ .md-button }
 
-**Versão 1.2.0** · Excel 64 ou 32 bits · Não precisa de administrador
+**Versão 1.2.1** · Excel 64 ou 32 bits · Não precisa de administrador
 
 ---
 
 ## Como começar em 3 passos
 
-1. **Baixe o instalador** e abra o arquivo `CryptoRtdSetup-1.2.0.exe`.
+1. **Baixe o instalador** e abra o arquivo `CryptoRtdSetup-1.2.1.exe`.
 2. **Siga o assistente até o final.** O instalador confere o .NET Framework 4.8, reconhece sozinho se o seu Excel é 64 ou 32 bits, instala em `%LOCALAPPDATA%\CryptoRtd` (pasta privada do usuário) e deixa o CryptoRtd pronto para carregar.
 3. **Abra a planilha de exemplo** (marque a opção no final do instalador ou abra `CryptoRtd-Sample.xlsx`). As cotações aparecem e passam a se atualizar sozinhas nas abas **`Binance RTD`**, **`Coinbase RTD`** e **`Binance Futures RTD`**, e a aba **`Historico UDF`** traz exemplos das UDFs de histórico em tabela.
 
@@ -68,26 +68,26 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     ### Downloads
 
-    | Arquivo | Versão 1.2.0 | Sempre a última versão |
+    | Arquivo | Versão 1.2.1 | Sempre a última versão |
     | --- | --- | --- |
-    | Instalador (detecta Excel 64/32 bits) | [`CryptoRtdSetup-1.2.0.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtdSetup-1.2.0.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
-    | XLL para Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
-    | XLL para Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
-    | Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
-    | Checksums | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.0/SHA256SUMS.txt) | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.txt) |
+    | Instalador (detecta Excel 64/32 bits) | [`CryptoRtdSetup-1.2.1.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtdSetup-1.2.1.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
+    | XLL para Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
+    | XLL para Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
+    | Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
+    | Checksums | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/SHA256SUMS.txt) | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.txt) |
 
     Instalação silenciosa (pasta padrão `%LOCALAPPDATA%\CryptoRtd`):
 
     ```powershell
-    CryptoRtdSetup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES
+    CryptoRtdSetup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES
     ```
 
-    Para outro diretório privado do usuário: `/DIR="%LOCALAPPDATA%\CryptoRtdDev"`. Atualizações de v1.1.x em `C:\CryptoRtd` migram para `%LOCALAPPDATA%\CryptoRtd` e limpam os arquivos conhecidos da pasta legada.
+    Para outro diretório privado do usuário: `/DIR="%LOCALAPPDATA%\CryptoRtdDev"`. Atualizações de v1.1.x em `C:\CryptoRtd` migram para `%LOCALAPPDATA%\CryptoRtd` e limpam os arquivos conhecidos da pasta legada; no destino, o `[InstallDelete]` remove DLLs/PDBs/XML gerenciados soltos e artefatos `.xll`/`.dna` de desenvolvimento antigos, preservando os `*-packed.xll`, `config.json`, logs, sample e arquivos desconhecidos.
 
     Para conferir a integridade:
 
     ```powershell
-    Get-FileHash .\CryptoRtdSetup-1.2.0.exe -Algorithm SHA256
+    Get-FileHash .\CryptoRtdSetup-1.2.1.exe -Algorithm SHA256
     ```
 
     Instalação manual do XLL: baixe o arquivo compatível com o seu Excel e abra-o em **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir... → Procurar...**.
@@ -108,7 +108,7 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     Origens: `BINANCE`, `BINANCE_DEPTH`, `BINANCE_CANDLE`, `BINANCE_TRADE`, `BINANCE_FUTURES` (+ `_DEPTH`, `_CANDLE`, `_TRADE`), `BINANCE_FUTURES_COIN` (+ `_DEPTH`, `_CANDLE`, `_TRADE`), `COINBASE` (alias `GDAX`) e `CLOCK` (somente sem argumentos extras). Aliases `BINANCE_FUTURES_USDM*`/`BINANCE_FUTURES_COINM*` valem para a origem base e os sufixos `_DEPTH`/`_CANDLE`/`_TRADE`. Intervalos de candle: `0`=1m, `1`=3m, `2`=5m, `3`=15m, `4`=30m, `5`=1h, `6`=2h, `7`=4h, `8`=6h, `9`=8h, `10`=12h, `11`=1d, `12`=3d, `13`=1w, `14`=1M. Depth: `0` a `9` (obrigatório em origens `_DEPTH`).
 
-    Lista completa de campos, origens e observações: [`README.md`](https://github.com/rspadim/crypto-excel/blob/main/README.md). Campos não implementados, argumentos extras, símbolos inexistentes e valores fora das faixas retornam uma mensagem curta `ERROR: ...`; `<!>` é o fallback interno de campo não suportado. `BINANCE_HISTORY` via RTD aceita somente `limite=1` e retorna o valor escalar do campo escolhido (para tabelas use as UDFs). `DRIFT` retorna segundos (atualizado periodicamente). `THIRD-PARTY-NOTICES.md` traz as licenças completas (Excel-DNA zlib, NLog BSD-3, Newtonsoft.Json MIT, WebSocket4Net/SuperSocket Apache-2.0, Binance.Net/CryptoExchange.Net MIT).
+    Lista completa de campos, origens e observações: [`README.md`](https://github.com/rspadim/crypto-excel/blob/main/README.md). Campos não implementados, argumentos extras, símbolos inexistentes e valores fora das faixas retornam uma mensagem curta `ERROR: ...`; `<!>` é o fallback interno de campo não suportado. `CLOCK` isola ~1 Hz; `BINANCE_HISTORY` via RTD aceita somente `limite=1` e retorna o valor escalar do campo escolhido (para tabelas use as UDFs); `DRIFT` retorna segundos (atualizado periodicamente). Limites/robustez: até 64 streams ativos por adaptador spot/futuros (`ERROR: stream limit reached` acima disso), timeouts de conexão 5 s/4 s, retry/backoff com circuit breaker 8 falhas/8 s, validação de símbolo assíncrona com single-flight/cache e Coinbase lazy no primeiro subscribe; o timer RTD entrega a ~2 Hz (500 ms) com coalescência e futuros usam top-of-book `depth5@500ms` (2 Hz) + coalescência de rajadas para reduzir CPU com muitas células. O Excel rejeita campos RTD muito longos/`=RTD("crypto")` inválido com `0x800A03EC` antes do XLL. `THIRD-PARTY-NOTICES.md` traz as licenças completas (Excel-DNA zlib, NLog BSD-3, Newtonsoft.Json MIT, WebSocket4Net/SuperSocket Apache-2.0, Binance.Net/CryptoExchange.Net MIT).
 
     ### Histórico em tabela (UDFs)
 
@@ -117,7 +117,7 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
     =CRYPTORTD_HISTORY_VOLATILE("BTCUSDT", 100) ' volátil com cooldown historyRefreshSec
     ```
 
-    Ambas retornam matriz `object[,]` com cabeçalho `SYMBOL | TRADE_ID | PRICE | QUANTITY | TRADE_TIME | IS_BEST_MATCH | BUYER_IS_MAKER` e até `limit` trades (`limit` opcional `1..500`, default `100`; inválido → `#VALUE!`; erro de rede/API → `#N/A`). `CRYPTORTD_HISTORY` é `IsVolatile=false` e permite refresh explícito em F9/macro; `CRYPTORTD_HISTORY_VOLATILE` é `IsVolatile=true` e usa cache por `(instrument, limit)` + cooldown `historyRefreshSec` (default 10 s, faixa 1..3600), single-flight, backoff de rate limit, timeout e erro cacheado curto — recálculos repetidos dentro do cooldown não geram novas requisições. Macro VBA: `Sub Atualizar() : Application.CalculateFullRebuild : End Sub`. A planilha de exemplo tem a aba **`Historico UDF`** com ambas (em versões sem arrays dinâmicos, confirme o intervalo como fórmula matricial Ctrl+Shift+Enter).
+    Ambas retornam matriz `object[,]` com cabeçalho `SYMBOL | TRADE_ID | PRICE | QUANTITY | TRADE_TIME | IS_BEST_MATCH | BUYER_IS_MAKER` e até `limit` trades (`limit` opcional `1..500`, default `100`; inválido → `#VALUE!`; erro de rede/API → `#N/A`). `CRYPTORTD_HISTORY` é `IsVolatile=false`: no Excel 16.0 testado, `Application.Calculate()`/F9 simples em célula limpa não o recalcula — use **Ctrl+Alt+F9 / `Application.CalculateFull` / `Application.CalculateFullRebuild`**, mudança de precedente/argumentos ou macro (`Sub Atualizar() : Application.CalculateFullRebuild : End Sub`). `CRYPTORTD_HISTORY_VOLATILE` é `IsVolatile=true` e usa cache compacto por `(instrument, limit)` com TTL 1 h/128 entradas/8 MB e LRU, cooldown `historyRefreshSec` (default 10 s, faixa 1..3600) ancorado na conclusão do fetch, single-flight, backoff de rate limit, timeout/deadline e erro cacheado curto — recálculos dentro do cooldown não geram novas requisições. Limites globais: 4 fetches concorrentes/fila 64 com backpressure `#N/A`, orçamento de bloqueio por lote `min(2 s, max(300 ms, historyRefreshSec/2))` e cache limpo em `ServerTerminate`/`RtdLog.Shutdown`. A planilha de exemplo tem a aba **`Historico UDF`** com ambas (em versões sem arrays dinâmicos, confirme o intervalo como fórmula matricial Ctrl+Shift+Enter).
 
     ### Configuração (`config.json`, sem variáveis de ambiente)
 
@@ -148,10 +148,10 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     - Arquivo padrão: `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (rotação diária e a cada 10 MB; retenção de 10 dias / 10 arquivos em `archive\`, limite ~110 MB).
     - Dados de mercado contínuos não são gravados em `Info`: somente algumas linhas por assinatura (conexão, primeiro valor, desconexão), avisos e erros. A UDF de histórico só registra `Debug` em buscas reais e `Warn`/`Error` em falhas.
-    - `AutoClose` faz flush/shutdown do NLog; `ServerTerminate` faz flush; `RtdLog.Shutdown()` permite reconfigurar/reiniciar os logs no mesmo processo.
+    - `ServerTerminate` faz flush do NLog e limpa o cache de histórico; `AutoClose` pode não ser chamado pelo Excel-DNA 1.9 no Quit via automação/COM (limitação conhecida), mas quando chamado registra e faz `RtdLog.Shutdown()`; `RtdLog.Shutdown()` permite reconfigurar/reiniciar no mesmo processo. Avisos/erros repetidos são deduplicados/throttled (60 s); rotação/arquivamento simultâneo entre vários Excel não é coordenado (use `log.directory` por instância para isolamento estrito).
 
     ### Versão, código, testes e licenças
 
-    Versão atual: [v1.2.0](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.0) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
+    Versão atual: [v1.2.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.1) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
 
     Licença MIT. Créditos: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux), forks `mdvx/Binance.Net` e `mdvx/CryptoExchange.Net`, [Excel-DNA](https://excel-dna.net/), [NLog](https://nlog-project.org/), [Newtonsoft.Json](https://www.newtonsoft.com/json), [WebSocket4Net](https://github.com/kerryjiang/WebSocket4Net) e [SuperSocket.ClientEngine](https://github.com/kerryjiang/SuperSocket.ClientEngine). Textos completos em [`THIRD-PARTY-NOTICES.md`](https://github.com/rspadim/crypto-excel/blob/main/THIRD-PARTY-NOTICES.md).
