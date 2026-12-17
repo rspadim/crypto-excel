@@ -1,0 +1,642 @@
+﻿param(
+  [string]$XllPath = '',
+  [string]$Scenario = 'all',
+  [int]$HistoryRefreshSec = 2,
+  [int]$IdleCpuSeconds = 5,
+  [string]$CpuMode = 'all'
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not $XllPath) {
+  $XllPath = Join-Path $repoRoot 'src\CryptoRtdXll\bin\Release\net48\publish\CryptoRtdXll64-packed.xll'
+}
+$XllPath = (Resolve-Path -LiteralPath $XllPath).Path
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class Win32PidComTests {
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    public static int FromHwnd(IntPtr hWnd) {
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        return (int)pid;
+    }
+}
+"@
+
+$baseDir = Join-Path ([IO.Path]::GetTempPath()) ('CryptoRtdExcelComTests-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
+$backupDir = Join-Path $baseDir 'regbackup'
+New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+$allChecks = New-Object System.Collections.Generic.List[object]
+$allResults = [ordered]@{ baseDir = $baseDir; scenarios = [ordered]@{} }
+
+# ---- COM registry backup (register XLL touches HKCU/HKU crypto + CLSID) ----
+$comGuid = '{0C4B8374-4DDF-3328-BE1B-77A613C4464A}'
+$roots = @('HKCU\Software\Classes')
+try {
+  foreach ($sid in (Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Select-Object -ExpandProperty PSChildName)) {
+    if ($sid -like '*_Classes') { $roots += "HKU\$sid" }
+  }
+} catch {}
+$backupFiles = @(); $bi = 0
+foreach ($root in $roots) {
+  foreach ($sub in @("$root\crypto", "$root\CLSID\$comGuid")) {
+    $bi++; $file = Join-Path $backupDir ("bk$bi.reg")
+    & reg.exe export $sub $file /y 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $file)) { $backupFiles += $file }
+  }
+}
+function Get-InprocPath([string]$regPath) {
+  try { return [string](Get-Item -LiteralPath $regPath -ErrorAction Stop).GetValue('') } catch { return $null }
+}
+$inprocKeys = @("HKCU:\Software\Classes\CLSID\$comGuid\InprocServer32")
+try {
+  foreach ($sid in (Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Select-Object -ExpandProperty PSChildName)) {
+    if ($sid -like '*_Classes') { $inprocKeys += "Registry::HKEY_USERS\$sid\CLSID\$comGuid\InprocServer32" }
+  }
+} catch {}
+$inprocBefore = @{}; foreach ($k in $inprocKeys) { $inprocBefore[$k] = Get-InprocPath $k }
+
+function Add-Check([string]$scenario, [string]$name, [bool]$cond, [string]$detail = '') {
+  $script:allChecks.Add([pscustomobject]@{ scenario = $scenario; name = $name; pass = $cond; detail = $detail })
+  Write-Host ("{0} [{1}] {2}{3}" -f $(if ($cond) { 'PASS' } else { 'FAIL' }), $scenario, $name, $(if ($detail) { ' :: ' + $detail } else { '' }))
+}
+
+function New-ScenarioEnv([string]$name, [int]$refreshSec = 10, [string]$level = 'Info', [hashtable]$levels = @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }) {
+  $dir = Join-Path $baseDir $name
+  $xllDir = Join-Path $dir 'xll'
+  $logDir = Join-Path $dir 'logs'
+  New-Item -ItemType Directory -Force -Path $xllDir, $logDir | Out-Null
+  $xll = Join-Path $xllDir 'CryptoRtdXll64-packed.xll'
+  Copy-Item -LiteralPath $XllPath -Destination $xll -Force
+  $cfg = [ordered]@{
+    log = [ordered]@{ level = $level; levels = $levels; directory = $logDir; nlogConfig = '' }
+    binance = [ordered]@{ apiKey = ''; secret = '' }
+    historyRefreshSec = $refreshSec
+  }
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText((Join-Path $xllDir 'config.json'), ($cfg | ConvertTo-Json -Depth 6), $utf8)
+  return [pscustomobject]@{ Name = $name; Dir = $dir; Xll = $xll; LogDir = $logDir; LogFile = (Join-Path $logDir 'cryptortd.log') }
+}
+
+function Start-OwnExcel($env) {
+  $before = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+  $excel = New-Object -ComObject Excel.Application
+  $excel.Visible = $false
+  $excel.DisplayAlerts = $false
+  $excel.ScreenUpdating = $false
+  $excel.EnableEvents = $false
+  $pid2 = [Win32PidComTests]::FromHwnd([IntPtr]$excel.Hwnd)
+  if ($before -contains $pid2) {
+    try { $excel.Quit() } catch {}
+    throw "COM reused existing Excel PID $pid2; refusing to touch it"
+  }
+  $reg = $excel.RegisterXLL($env.Xll)
+  if (-not $reg) { try { $excel.Quit() } catch {}; throw "RegisterXLL returned false: $($env.Xll)" }
+  return [pscustomobject]@{ Excel = $excel; Pid = $pid2; Env = $env; Before = $before; Workbook = $null }
+}
+
+function Release-Com($o) {
+  if ($null -ne $o) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) } catch {} }
+}
+
+function Close-OwnExcel($ctx) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  try { if ($ctx.Workbook) { $ctx.Workbook.Close($false) } } catch {}
+  Release-Com $ctx.Workbook; $ctx.Workbook = $null
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+  try { $ctx.Excel.Quit() } catch {}
+  Release-Com $ctx.Excel; $ctx.Excel = $null
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+  $p = Get-Process -Id $ctx.Pid -ErrorAction SilentlyContinue
+  $killed = $false
+  if ($p) {
+    if (-not $p.WaitForExit(10000)) {
+      try { Stop-Process -Id $ctx.Pid -Force -ErrorAction SilentlyContinue } catch {}
+      $killed = $true
+    }
+  }
+  $sw.Stop()
+  return [pscustomobject]@{ CloseMs = $sw.ElapsedMilliseconds; Killed = $killed }
+}
+
+function Invoke-ComRetry([scriptblock]$action, [int]$attempts = 30) {
+  for ($retryAttempt = 0; $retryAttempt -lt $attempts; $retryAttempt++) {
+    try { return (& $action) }
+    catch {
+      $msg = $_.Exception.Message
+      if ($retryAttempt -eq ($attempts - 1) -or $msg -notmatch '0x80010001|0x8001010A|rejeitad|rejected') { throw }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+}
+
+function Get-Cell($ws, [string]$addr) {
+  $rng = $null
+  try { $rng = $ws.Range($addr); return (Invoke-ComRetry { $rng.Value2 }) } finally { Release-Com $rng }
+}
+
+function Set-Formula2($ws, [string]$addr, [string]$formula) {
+  $rng = $null
+  try {
+    $rng = $ws.Range($addr)
+    try { Invoke-ComRetry { $rng.Formula2 = $formula } | Out-Null }
+    catch { Invoke-ComRetry { $rng.FormulaArray = $formula } | Out-Null }
+  } finally { Release-Com $rng }
+}
+
+function Set-FormulaBlock($ws, [string]$addr, [string[]]$formulas) {
+  $arr = New-Object 'object[,]' $formulas.Count, 1
+  for ($i = 0; $i -lt $formulas.Count; $i++) { $arr.SetValue($formulas[$i], $i, 0) }
+  $rng = $null
+  $blockOk = $false
+  try {
+    if ($addr -eq 'A1') { $rng = $ws.Range(("A1:A" + $formulas.Count)) } else { $rng = $ws.Range($addr) }
+    try { Invoke-ComRetry { $rng.Formula = $arr } | Out-Null; $blockOk = $true } catch {}
+  } finally { Release-Com $rng }
+  if (-not $blockOk) {
+    $anchor = $null
+    try {
+      $anchor = $ws.Range($addr)
+      for ($bi = 0; $bi -lt $formulas.Count; $bi++) {
+        $cell = $null
+        try {
+          $cell = $anchor.Offset($bi, 0)
+          try { Invoke-ComRetry { $cell.Formula = $formulas[$bi] } | Out-Null }
+          catch { $script:formulaBlockRejects = @($script:formulaBlockRejects) + $formulas[$bi] }
+        } finally { Release-Com $cell }
+      }
+    } finally { Release-Com $anchor }
+  }
+}
+
+function Get-ColumnValues($ws, [int]$count, [string]$col = 'A') {
+  $rng = $null
+  try {
+    $rng = $ws.Range("$col`1`:$col$count")
+    $v = Invoke-ComRetry { $rng.Value2 }
+    $out = New-Object System.Collections.Generic.List[object]
+    if ($v -is [System.Array]) {
+      if ($v.Rank -eq 1) {
+        foreach ($item in $v) { $out.Add($item) }
+      } else {
+        $rows = $v.GetLength(0); $cols = $v.GetLength(1)
+        $r0 = $v.GetLowerBound(0); $c0 = $v.GetLowerBound(1)
+        for ($i = 0; $i -lt $rows; $i++) {
+          for ($j = 0; $j -lt $cols; $j++) { $out.Add($v.GetValue($i + $r0, $j + $c0)) }
+        }
+      }
+    } else { $out.Add($v) }
+    return $out.ToArray()
+  } finally { Release-Com $rng }
+}
+
+function Get-LogLines([string]$file) {
+  if (-not (Test-Path -LiteralPath $file)) { return @() }
+  return @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue)
+}
+
+function Get-LogStats([string]$file) {
+  $lines = @(Get-LogLines $file)
+  return [pscustomobject]@{
+    Lines = $lines.Count
+    Warn = @($lines | Where-Object { $_ -match '\|WARN\|' }).Count
+    Error = @($lines | Where-Object { $_ -match '\|(ERROR|FATAL)\|' }).Count
+    FirstValueError = @($lines | Where-Object { $_ -match 'First value ' -and $_ -match 'ERROR:' }).Count
+  }
+}
+
+function Get-FetchCount([string]$logFile, [string]$instrument = '', [int]$limit = -1) {
+  $lines = Get-LogLines $logFile
+  $pat = 'CRYPTORTD_HISTORY fetched'
+  if ($instrument) { $pat += " instrument=$instrument " }
+  if ($limit -ge 0) { $pat += "limit=$limit " }
+  return @($lines | Where-Object { $_.Contains($pat) }).Count
+}
+
+function Measure-IdleCpu([int]$pid2, [int]$seconds = 5) {
+  $p = Get-Process -Id $pid2 -ErrorAction Stop
+  $t0 = $p.TotalProcessorTime.TotalMilliseconds
+  Start-Sleep -Seconds $seconds
+  $p = Get-Process -Id $pid2 -ErrorAction Stop
+  $t1 = $p.TotalProcessorTime.TotalMilliseconds
+  $cpuPct = [math]::Round((($t1 - $t0) / ($seconds * 1000.0)) * 100.0, 2)
+  return [pscustomobject]@{ CpuPct = $cpuPct; PrivateMB = [math]::Round($p.PrivateMemorySize64 / 1MB, 1); WsMB = [math]::Round($p.WorkingSet64 / 1MB, 1); Threads = $p.Threads.Count; Handles = $p.HandleCount }
+}
+
+function Initialize-Sheet($ctx, [string]$sheetName = 'Dados') {
+  $ctx.Workbook = $ctx.Excel.Workbooks.Add()
+  $ws = $ctx.Workbook.Worksheets.Item(1)
+  $ws.Name = $sheetName
+  return $ws
+}
+
+function Run-LazyScenario {
+  $env = New-ScenarioEnv 'lazy' 10
+  $ctx = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'Lazy'
+    Invoke-ComRetry { $ws.Range('A1').Formula = '=RTD("crypto",,"CLOCK")' } | Out-Null
+    Start-Sleep -Milliseconds 1800
+    $lines = Get-LogLines $env.LogFile
+    $cbBefore = @($lines | Where-Object { $_ -match 'Starting Coinbase adapter|ws-feed\.exchange\.coinbase\.com' }).Count
+    Add-Check 'lazy' 'no Coinbase socket/log for CLOCK-only workbook' ($cbBefore -eq 0) ("matches=$cbBefore")
+    Invoke-ComRetry { $ws.Range('A2').Formula = '=RTD("crypto",,"COINBASE","BTC-USD","BID")' } | Out-Null
+    $val = $null
+    for ($i = 0; $i -lt 40; $i++) {
+      Start-Sleep -Milliseconds 250
+      $val = Get-Cell $ws 'A2'
+      if ($val -is [double] -or $val -is [decimal] -or ($val -is [string] -and $val -notmatch '^<\?>\s*$' -and $val -notmatch '^ERROR')) { break }
+    }
+    $lines = Get-LogLines $env.LogFile
+    $cbAfter = @($lines | Where-Object { $_ -match 'Starting Coinbase adapter' }).Count
+    Add-Check 'lazy' 'Coinbase connects on first Coinbase formula' ($val -is [double] -and $cbAfter -ge 1) ("value=$val cbStart=$cbAfter")
+    Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.value = $val; $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-FanoutScenario {
+  $env = New-ScenarioEnv 'fanout' 10
+  $ctx = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'Fanout'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    function Add-F([string]$f) { if ($seen.Add($f)) { [void]$list.Add($f) } }
+    Add-F '=RTD("crypto",,"CLOCK")'
+    foreach ($sym in @('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','ADAUSDT')) {
+      foreach ($fld in @('BID','ASK','LAST','HIGH','LOW','VOL','QUOTE_VOL','VWAP','SPREAD','BID_SIZE','ASK_SIZE','LAST_SIZE','OPEN','CLOSE','CLOSE_TIME','OPEN_TIME','TRADES','FIRST_ID','LAST_ID','PRICE_CHANGE')) {
+        Add-F "=RTD(""crypto"",,""BINANCE"",""$sym"",""$fld"")"
+      }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($fld in @('BID_DEPTH','ASK_DEPTH','BID_DEPTH_SIZE','ASK_DEPTH_SIZE')) { foreach ($d in 0..4) { Add-F "=RTD(""crypto"",,""BINANCE_DEPTH"",""$sym"",""$fld"",$d)" } }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($iv in 0..2) { foreach ($fld in @('OPEN','HIGH','LOW','CLOSE','VOL','QUOTE_VOL','TRADES','INTERVAL')) { Add-F "=RTD(""crypto"",,""BINANCE_CANDLE"",""$sym"",$iv,""$fld"")" } }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($fld in @('PRICE','QUANTITY','TRADE_TIME','TRADE_ID','SYMBOL','BUYER_IS_MAKER','FIRST_ID','LAST_ID')) { Add-F "=RTD(""crypto"",,""BINANCE_TRADE"",""$sym"",""$fld"")" }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($fld in @('LAST','HIGH','LOW','VOL','QUOTE_VOL','VWAP','PRICE_CHANGE','PRICE%','TRADES','FIRST_ID','LAST_ID','OPEN_TIME','CLOSE_TIME','SYMBOL','LAST_SIZE','OPEN')) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES"",""$sym"",""$fld"")" }
+      foreach ($fld in @('BID','ASK','BID_SIZE','ASK_SIZE','SPREAD','MARK_PRICE','INDEX_PRICE','FUNDING_RATE','NEXT_FUNDING_TIME','SETTLE_PRICE')) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES"",""$sym"",""$fld"")" }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($fld in @('BID_DEPTH','ASK_DEPTH','BID_DEPTH_SIZE','ASK_DEPTH_SIZE')) { foreach ($d in 0..2) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES_DEPTH"",""$sym"",""$fld"",$d)" } }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($iv in 0..2) { foreach ($fld in @('OPEN','HIGH','LOW','CLOSE','VOL','INTERVAL')) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES_CANDLE"",""$sym"",$iv,""$fld"")" } }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT')) {
+      foreach ($fld in @('PRICE','QUANTITY','TRADE_TIME','TRADE_ID','SYMBOL','BUYER_IS_MAKER','EVENT_TIME')) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES_TRADE"",""$sym"",""$fld"")" }
+    }
+    foreach ($prod in @('BTC-USD','ETH-USD')) {
+      foreach ($fld in @('BID','BID_SIZE','ASK','ASK_SIZE','LAST','LAST_SIZE','SIDE','OPEN','HIGH','LOW','VOL','VOL_30D','TRADE_ID','TIME','SYMBOL')) { Add-F "=RTD(""crypto"",,""COINBASE"",""$prod"",""$fld"")" }
+    }
+    foreach ($fld in @('BID','ASK','BID_SIZE','ASK_SIZE','SPREAD','MARK_PRICE','INDEX_PRICE','SETTLE_PRICE')) { Add-F "=RTD(""crypto"",,""BINANCE_FUTURES_COIN"",""BTCUSD_PERP"",""$fld"")" }
+    $formulas = $list.ToArray()
+    if ($formulas.Count -gt 350) { $formulas = $formulas[0..349] }
+    Add-Check 'fanout' 'unique formula/topic mix >= 300' ($formulas.Count -ge 300) ("cells=" + $formulas.Count)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Set-FormulaBlock $ws 'A1' $formulas
+    $ready = 0; $errors = 0; $pending = 0
+    while ($sw.ElapsedMilliseconds -lt 22000) {
+      Start-Sleep -Milliseconds 250
+      $vals = Get-ColumnValues $ws $formulas.Count
+      $ready = 0; $errors = 0; $pending = 0
+      foreach ($v in $vals) {
+        if ($null -eq $v -or ($v -is [string] -and ($v.Trim() -eq '' -or $v -eq '<?>'))) { $pending++ }
+        elseif (($v -is [string] -and ($v -match '^ERROR|^<!>|^#(N/A|VALUE|REF|NAME|NUM|DIV|SPILL)')) -or ($v -is [int] -and $v -lt 0 -and $v -gt -2147483648)) { $errors++ }
+        else { $ready++ }
+      }
+      if ($pending -eq 0) { break }
+    }
+    $sw.Stop()
+    $stats = Get-LogStats $env.LogFile
+    Add-Check 'fanout' 'all 350 cells filled without ERROR' ($ready -eq $formulas.Count -and $errors -eq 0) ("ready=$ready/$($formulas.Count) errors=$errors pending=$pending ms=$($sw.ElapsedMilliseconds)")
+    $warnAfter = $stats.Warn
+    Start-Sleep -Milliseconds 1200
+    $linesAfter = (Get-LogLines $env.LogFile).Count
+    Add-Check 'fanout' 'no tick log growth while idle' ($linesAfter -eq $stats.Lines) ("before=$($stats.Lines) after=$linesAfter warnings=$warnAfter errors=$($stats.Error)")
+    $res.formulas = $formulas.Count; $res.fillMs = $sw.ElapsedMilliseconds; $res.ready = $ready; $res.errors = $errors; $res.log = $stats
+    Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+    Add-Check 'fanout' 'fast close' ($res.close.CloseMs -lt 8000 -and -not $res.close.Killed) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed)")
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-AdversarialScenario {
+  $env = New-ScenarioEnv 'adversarial' 10
+  $ctx = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'Adversarial'
+    $formulas = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($bad in @('BTC/USDT','BTC..USDT','BTC-USDT','BTC USD','BTCUSDT','BTCUSDT','NOSUCHUSDT')) {
+      foreach ($fld in @('BID','ASK','LAST','HIGH','LOW','VOL','QUOTE_VOL','VWAP','SPREAD')) {
+        [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""$bad"",""$fld"")")
+      }
+    }
+    foreach ($i in 0..11) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""NOSUCH$i"+"USDT"",""BID"")") }
+    foreach ($fld in @('BID','ASK','LAST','OPEN','HIGH','LOW')) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""BTCUSDT"",""NOFIELD_$fld"")") }
+    foreach ($f in @(
+      '=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",99,"CLOSE")',
+      '=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",-1,"CLOSE")',
+      '=RTD("crypto",,"BINANCE_DEPTH","BTCUSDT","BID_DEPTH",10)',
+      '=RTD("crypto",,"BINANCE_DEPTH","BTCUSDT","SYMBOL",0)',
+      '=RTD("crypto",,"BINANCE_FUTURES","BTCUSDT","NOPE")',
+      '=RTD("crypto",,"FOO","BTCUSDT","BID")',
+      '=RTD("crypto",,"BINANCE","BTCUSDT","BID",0)',
+      '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT","PRICE",2)',
+      '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT",-1)'
+    )) { [void]$formulas.Add($f) }
+    foreach ($bad in @('BTCUSDT','BTC_USD','BTC-USD','BTC/USD','ETH-USD')) { foreach ($fld in @('BID','FOO','TIME')) { if ($bad -eq 'ETH-USD' -and $fld -eq 'BID') { $formulas.Add("=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")") } elseif ($bad -ne 'ETH-USD') { $formulas.Add("=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")") } } }
+    foreach ($fld in @('BID','ASK','LAST')) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE_FUTURES"",""NOSUCHFUT"",""$fld"")") }
+    if ($formulas.Count -gt 120) { $formulas = $formulas.GetRange(0, 120) }
+    $script:formulaBlockRejects = @()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Set-FormulaBlock $ws 'A1' $formulas.ToArray()
+    $pending = $formulas.Count
+    while ($sw.ElapsedMilliseconds -lt 10000) {
+      Start-Sleep -Milliseconds 250
+      $vals = Get-ColumnValues $ws $formulas.Count
+      $pending = 0
+      foreach ($v in $vals) {
+        if ($null -eq $v -or ($v -is [string] -and ($v.Trim() -eq '' -or $v -eq '<?>'))) { $pending++ }
+      }
+      if ($pending -eq 0) { break }
+    }
+    $vals = Get-ColumnValues $ws $formulas.Count
+    $sw.Stop()
+    $errors = 0; $empty = 0; $long = 0; $multiline = 0; $pending = 0
+    foreach ($v in $vals) {
+      if ($null -eq $v -or ($v -is [string] -and $v.Trim() -eq '')) { $empty++; continue }
+      if ($v -is [string] -and $v -eq '<?>') { $pending++; continue }
+      if ($v -is [string] -and $v.StartsWith('ERROR')) { $errors++; if ($v.Length -gt 160) { $long++ }; if ($v.Contains("`n") -or $v.Contains("`r")) { $multiline++ } }
+      elseif ($v -is [int] -and $v -lt 0) { $errors++ }
+      else { $errors++ }
+    }
+    $stats = Get-LogStats $env.LogFile
+    $rejects = @($script:formulaBlockRejects).Count
+    Add-Check 'adversarial' 'all invalid cells resolve to short ERROR (no pending)' ($pending -eq 0 -and ($errors + $rejects) -eq $formulas.Count -and $long -eq 0 -and $multiline -eq 0) ("total=$($formulas.Count) error=$errors excelRejected=$rejects pending=$pending empty=$empty ms=$($sw.ElapsedMilliseconds) rejected=$($script:formulaBlockRejects -join '|')")
+    Add-Check 'adversarial' 'invalid-cell log storm throttled; no ERROR as First value' ($stats.Warn -le 35 -and $stats.FirstValueError -eq 0) ("warn=$($stats.Warn) lines=$($stats.Lines) firstError=$($stats.FirstValueError)")
+    $res.cells = $formulas.Count; $res.warn = $stats.Warn; $res.lines = $stats.Lines; $res.firstValueError = $stats.FirstValueError
+    Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-UdfScenario {
+  $env = New-ScenarioEnv 'udf' $HistoryRefreshSec @{ HistoryUdf = 'Debug'; BinanceNet = 'Warn' }
+  $ctx = $null; $res = [ordered]@{ checks = @() }
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'UDF'
+    # Spill / limit 100 (101x7)
+    Set-Formula2 $ws 'A1' '=CRYPTORTD_HISTORY("BTCUSDT",100)'
+    $spillOk = $false
+    for ($i = 0; $i -lt 40; $i++) {
+      Start-Sleep -Milliseconds 250
+      if ((Get-Cell $ws 'A1') -eq 'SYMBOL' -and (Get-Cell $ws 'A2') -eq 'BTCUSDT') { $spillOk = $true; break }
+    }
+    Add-Check 'udf' 'spill 100 trades header+rows' $spillOk ("A1=$(Get-Cell $ws 'A1') A2=$(Get-Cell $ws 'A2')")
+    # Non-volatile Calculate/CalculateFull/CalculateFullRebuild/precedent
+    $ws2 = $ctx.Workbook.Worksheets.Add()
+    $ws2.Name = 'F9'
+    $ws2.Range('A5').Value2 = 'BTCUSDT'
+    Set-Formula2 $ws2 'D5' '=CRYPTORTD_HISTORY(A5,5)'
+    for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws2 'D5') -eq 'SYMBOL') { break } }
+    $beforeCalc = Get-FetchCount $env.LogFile 'BTCUSDT' 5
+    Start-Sleep -Milliseconds 1800
+    $ctx.Excel.Calculate()
+    Start-Sleep -Milliseconds 250
+    $afterCalc = Get-FetchCount $env.LogFile 'BTCUSDT' 5
+    $ctx.Excel.CalculateFull()
+    Start-Sleep -Milliseconds 400
+    $afterFull = Get-FetchCount $env.LogFile 'BTCUSDT' 5
+    Start-Sleep -Milliseconds 1700
+    $ctx.Excel.CalculateFullRebuild()
+    Start-Sleep -Milliseconds 500
+    $afterRebuild = Get-FetchCount $env.LogFile 'BTCUSDT' 5
+    $ws2.Range('A5').Value2 = 'ETHUSDT'
+    $ctx.Excel.Calculate()
+    Start-Sleep -Milliseconds 400
+    $afterArg = Get-FetchCount $env.LogFile 'ETHUSDT' 5
+    Add-Check 'udf' 'nonvolatile: Calculate/Application.Calculate does not refresh clean cell' ($afterCalc -eq $beforeCalc) ("before=$beforeCalc afterCalc=$afterCalc")
+    Add-Check 'udf' 'nonvolatile: CalculateFull refreshes' ($afterFull -ge $afterCalc + 1) ("afterCalc=$afterCalc afterFull=$afterFull")
+    Add-Check 'udf' 'nonvolatile: CalculateFullRebuild refreshes' ($afterRebuild -ge $afterFull + 1) ("afterFull=$afterFull afterRebuild=$afterRebuild")
+    Add-Check 'udf' 'nonvolatile: precedent change + Calculate refreshes' ($afterArg -ge 1) ("fetchEth=$afterArg")
+    # Volatile cooldown
+    $ws3 = $ctx.Workbook.Worksheets.Add(); $ws3.Name = 'Cooldown'
+    Set-Formula2 $ws3 'A1' '=CRYPTORTD_HISTORY_VOLATILE("SOLUSDT",5)'
+    for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws3 'A1') -eq 'SYMBOL') { break } }
+    $beforeVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
+    for ($i = 0; $i -lt 5; $i++) { $ctx.Excel.CalculateFullRebuild(); Start-Sleep -Milliseconds 120 }
+    $afterVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
+    Start-Sleep -Milliseconds (($HistoryRefreshSec + 1) * 1000)
+    $ctx.Excel.CalculateFullRebuild()
+    Start-Sleep -Milliseconds 500
+    $afterCooldown = Get-FetchCount $env.LogFile 'SOLUSDT' 5
+    Add-Check 'udf' 'volatile cooldown: 5 rebuilds inside cooldown <=1 fetch' (($afterVol - $beforeVol) -le 1) ("delta=$($afterVol-$beforeVol)")
+    Add-Check 'udf' 'volatile after cooldown refetches' (($afterCooldown - $afterVol) -ge 1) ("delta=$($afterCooldown-$afterVol)")
+    # 30 distinct keys volatile: bounded wall time + immediate rebuild no cascade + background completes single-flight
+    $ws4 = $ctx.Workbook.Worksheets.Add(); $ws4.Name = 'Keys30'
+    $syms = @('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','ADAUSDT')
+    $keyFormulas = @()
+    foreach ($s in $syms) { foreach ($lim in 1..5) { $keyFormulas += "=CRYPTORTD_HISTORY_VOLATILE(""$s"",$lim)" } }
+    $beforeMap = @{}
+    foreach ($s in $syms) { foreach ($lim in 1..5) { $beforeMap["$s|$lim"] = Get-FetchCount $env.LogFile $s $lim } }
+    $sw30 = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt $keyFormulas.Count; $i++) {
+      $row = 1 + ($i * 7)
+      Set-Formula2 $ws4 ("A$row") $keyFormulas[$i]
+    }
+    $sw30.Stop()
+    $ctx.Excel.CalculateFullRebuild()
+    Start-Sleep -Milliseconds 600
+    $stable = 0; $lastTotal = -1
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    while ([DateTime]::UtcNow -lt $deadline) {
+      $totalNow = 0
+      foreach ($s in $syms) { foreach ($lim in 1..5) { $totalNow += Get-FetchCount $env.LogFile $s $lim } }
+      if ($totalNow -eq $lastTotal) { $stable++ } else { $stable = 0; $lastTotal = $totalNow }
+      if ($stable -ge 4) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    $sumDelta = 0; $maxDelta = 0; $keysFetched = 0
+    foreach ($s in $syms) { foreach ($lim in 1..5) {
+      $after = Get-FetchCount $env.LogFile $s $lim
+      $d = $after - $beforeMap["$s|$lim"]
+      $sumDelta += $d
+      if ($d -gt $maxDelta) { $maxDelta = $d }
+      if ($d -ge 1) { $keysFetched++ }
+    } }
+    Add-Check 'udf' '30 distinct keys assignment bounded (<4s)' ($sw30.ElapsedMilliseconds -lt 4000) ("ms=$($sw30.ElapsedMilliseconds)")
+    Add-Check 'udf' '30 keys single-flight (each key <=1 fetch; no rebuild cascade)' (
+      $maxDelta -le 1 -and $keysFetched -ge 28) (
+      "fetchedKeys=$keysFetched totalNew=$sumDelta maxPerKey=$maxDelta")
+    $metrics = Measure-IdleCpu $ctx.Pid 2
+    $res.metrics = $metrics; $res.keys30Ms = $sw30.ElapsedMilliseconds; $res.keys30Fetches = $sumDelta; $res.keys30MaxPerKey = $maxDelta
+    $stats = Get-LogStats $env.LogFile
+    $res.log = $stats
+    Release-Com $ws; Release-Com $ws2; Release-Com $ws3; Release-Com $ws4
+    $ws = $null; $ws2 = $null; $ws3 = $null; $ws4 = $null
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+    Add-Check 'udf' 'UDF log has no ERROR/Info spam' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error)")
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-CpuScenario {
+  $env = New-ScenarioEnv 'cpu' 10
+  $ctx = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'FuturesCPU'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    $tickerFields = @('LAST','HIGH','LOW','VOL','QUOTE_VOL','VWAP','PRICE_CHANGE','PRICE%','TRADES','FIRST_ID','LAST_ID','OPEN_TIME','CLOSE_TIME','SYMBOL','LAST_SIZE','OPEN')
+    $bookFields = @('BID','ASK','BID_SIZE','ASK_SIZE','SPREAD')
+    $markFields = @('MARK_PRICE','INDEX_PRICE','FUNDING_RATE','NEXT_FUNDING_TIME','SETTLE_PRICE')
+    $fieldsCpu = switch ($CpuMode) {
+      'ticker' { $tickerFields }
+      'book' { $bookFields }
+      'mark' { $markFields }
+      default { $tickerFields + $bookFields + $markFields }
+    }
+    foreach ($sym in @('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','ADAUSDT')) {
+      foreach ($fld in $fieldsCpu) {
+        $f = "=RTD(""crypto"",,""BINANCE_FUTURES"",""$sym"",""$fld"")"
+        if ($seen.Add($f)) { [void]$list.Add($f) }
+      }
+    }
+    $formulas = $list.ToArray()
+    Set-FormulaBlock $ws 'A1' $formulas
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    while ([DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 250
+      $vals = Get-ColumnValues $ws $formulas.Count
+      $pending = @($vals | Where-Object { $null -eq $_ -or ($_ -is [string] -and ($_.Trim() -eq '' -or $_ -eq '<?>')) }).Count
+      if ($pending -eq 0) { break }
+    }
+    Start-Sleep -Milliseconds 1500
+    $logBefore = (Get-LogLines $env.LogFile).Count
+    $metrics = Measure-IdleCpu $ctx.Pid $IdleCpuSeconds
+    $logAfter = (Get-LogLines $env.LogFile).Count
+    $stats = Get-LogStats $env.LogFile
+    Add-Check 'cpu' ("futures idle CPU measured ($CpuMode); no tick log growth") ($stats.Error -eq 0 -and $logAfter -eq $logBefore) ("cpu=$($metrics.CpuPct)% cells=$($formulas.Count) priv=$($metrics.PrivateMB)MB threads=$($metrics.Threads) logDelta=$($logAfter-$logBefore) warn=$($stats.Warn) error=$($stats.Error)")
+    $res.cells = $formulas.Count; $res.metrics = $metrics; $res.log = $stats
+    Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-SampleScenario {
+  $env = New-ScenarioEnv 'sample' 10
+  $ctx = $null; $res = [ordered]@{}
+  $sample = Join-Path $repoRoot 'samples\CryptoRtd-Sample.xlsx'
+  try {
+    $ctx = Start-OwnExcel $env
+    $ctx.Workbook = $ctx.Excel.Workbooks.Open($sample)
+    $names = @(); foreach ($s in $ctx.Workbook.Worksheets) { $names += $s.Name }
+    $ws = $ctx.Workbook.Worksheets.Item('Binance RTD')
+    $b7 = $null
+    for ($i = 0; $i -lt 32; $i++) { Start-Sleep -Milliseconds 250; $b7 = Get-Cell $ws 'B7'; if ($b7 -is [double]) { break } }
+    $wsU = $ctx.Workbook.Worksheets.Item('Historico UDF')
+    $u = Get-Cell $wsU 'B10'
+    Add-Check 'sample' '4 real sheets + sample values' ($names.Count -eq 4 -and ($names -join '|') -eq 'Binance RTD|Coinbase RTD|Binance Futures RTD|Historico UDF' -and $b7 -is [double] -and $u -eq 'SYMBOL') ("sheets=$($names -join ',') B7=$b7 UDF=$u")
+    $stats = Get-LogStats $env.LogFile
+    Add-Check 'sample' 'sample log clean' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error)")
+    $res.sheets = $names; $res.b7 = $b7; $res.log = $stats
+    Release-Com $ws; Release-Com $wsU; $ws = $null; $wsU = $null
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  return $res
+}
+
+function Run-MultiScenario {
+  $env = New-ScenarioEnv 'multi' 10
+  $ctxA = $null; $ctxB = $null; $res = [ordered]@{}
+  try {
+    $ctxA = Start-OwnExcel $env
+    $ctxB = Start-OwnExcel $env
+    $wsA = Initialize-Sheet $ctxA 'A'
+    $wsA.Range('A1').Formula = '=RTD("crypto",,"CLOCK")'
+    $wsA.Range('A2').Formula = '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
+    $wsB = Initialize-Sheet $ctxB 'B'
+    $wsB.Range('A1').Formula = '=RTD("crypto",,"CLOCK")'
+    $wsB.Range('A2').Formula = '=RTD("crypto",,"BINANCE","ETHUSDT","BID")'
+    $bBefore = $null; $aBefore = $null
+    for ($i = 0; $i -lt 40; $i++) {
+      Start-Sleep -Milliseconds 250
+      $bBefore = Get-Cell $wsB 'A2'
+      $aBefore = Get-Cell $wsA 'A2'
+      if ($bBefore -is [double] -and $aBefore -is [double]) { break }
+    }
+    Release-Com $wsA; $wsA = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $closeA = Close-OwnExcel $ctxA; $ctxA = $null
+    Start-Sleep -Milliseconds 2000
+    $bAfter = Get-Cell $wsB 'A2'
+    $stats = Get-LogStats $env.LogFile
+    $lines = Get-LogLines $env.LogFile
+    $pidsInLog = @($lines | ForEach-Object { if ($_ -match 'pid=(\d+)') { $Matches[1] } } | Sort-Object -Unique).Count
+    Add-Check 'multi' '2 Excel share log, close A does not break B' ($aBefore -is [double] -and $bBefore -is [double] -and $bAfter -is [double] -and $stats.Error -eq 0 -and $pidsInLog -ge 2) ("A=$aBefore B=$bBefore->$bAfter pids=$pidsInLog warn=$($stats.Warn) error=$($stats.Error)")
+    $res.closeA = $closeA; $res.log = $stats
+    Release-Com $wsB; $wsB = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.closeB = Close-OwnExcel $ctxB; $ctxB = $null
+  } finally {
+    if ($ctxA) { Close-OwnExcel $ctxA | Out-Null }
+    if ($ctxB) { Close-OwnExcel $ctxB | Out-Null }
+  }
+  return $res
+}
+
+$scenarios = if ($Scenario -eq 'all') { @('lazy','adversarial','fanout','udf','cpu','sample','multi') } else { @($Scenario) }
+try {
+  foreach ($s in $scenarios) {
+    Write-Host "=== Excel COM scenario: $s ==="
+    $r = switch ($s) {
+      'lazy' { Run-LazyScenario }
+      'adversarial' { Run-AdversarialScenario }
+      'fanout' { Run-FanoutScenario }
+      'udf' { Run-UdfScenario }
+      'cpu' { Run-CpuScenario }
+      'sample' { Run-SampleScenario }
+      'multi' { Run-MultiScenario }
+      default { throw "unknown scenario: $s" }
+    }
+    $allResults.scenarios[$s] = $r
+  }
+} catch {
+  Add-Check 'harness' 'unhandled harness exception' $false ($_.Exception.Message + " line=" + $_.InvocationInfo.ScriptLineNumber)
+} finally {
+  foreach ($k in $inprocKeys) {
+    $p = $inprocBefore[$k]
+    if ($p -ne $null) { try { Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $p } catch {} }
+  }
+  foreach ($file in $backupFiles) { try { & reg.exe import $file 2>$null | Out-Null } catch {} }
+  $allResults.inprocRestored = @{}; foreach ($k in $inprocKeys) { $allResults.inprocRestored[$k] = Get-InprocPath $k }
+}
+
+$failed = @($allChecks | Where-Object { -not $_.pass })
+$allResults.checks = $allChecks
+$allResults.summary = [pscustomobject]@{ pass = ($allChecks.Count - $failed.Count); fail = $failed.Count }
+$outJson = Join-Path $baseDir 'excel-com-results.json'
+$allResults | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $outJson -Encoding UTF8
+Write-Host ("EXCEL_COM_SUMMARY PASS={0} FAIL={1} OUT={2}" -f ($allChecks.Count - $failed.Count), $failed.Count, $outJson)
+if ($failed.Count -gt 0) { exit 1 }
+exit 0

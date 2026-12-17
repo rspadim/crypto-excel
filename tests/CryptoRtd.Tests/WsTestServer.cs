@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -30,6 +30,10 @@ namespace CryptoRtd.Tests
         int _priceSeq;
 
         public readonly string Url;
+        public bool CloseOnConnect { get; set; }
+        public bool SendTickersOnSubscribe { get; set; } = true;
+        public int BurstCountOnConnect { get; set; }
+        public string BurstMessage = "{\"e\":\"bookTicker\",\"s\":\"BTCUSDT\",\"b\":\"1\",\"a\":\"2\"}";
 
         public int Connections { get { return Volatile.Read(ref _connections); } }
         public int Disconnects { get { return Volatile.Read(ref _disconnects); } }
@@ -82,6 +86,24 @@ namespace CryptoRtd.Tests
                 byte[] rb = Encoding.ASCII.GetBytes(response);
                 await stream.WriteAsync(rb, 0, rb.Length).ConfigureAwait(false);
                 await stream.FlushAsync().ConfigureAwait(false);
+                if (BurstCountOnConnect > 0)
+                {
+                    for (int i = 0; i < BurstCountOnConnect; i++)
+                        await SendText(stream, BurstMessage).ConfigureAwait(false);
+                    await Task.Delay(350).ConfigureAwait(false);
+                    return;
+                }
+                if (CloseOnConnect)
+                {
+                    byte[] reason = Encoding.UTF8.GetBytes("policy violation");
+                    byte[] close = new byte[2 + reason.Length];
+                    close[0] = (byte)(1008 >> 8);
+                    close[1] = (byte)(1008 & 0xFF);
+                    Buffer.BlockCopy(reason, 0, close, 2, reason.Length);
+                    await SendFrame(stream, 0x8, close).ConfigureAwait(false);
+                    await Task.Delay(100).ConfigureAwait(false);
+                    return;
+                }
 
                 while (!_cts.IsCancellationRequested)
                 {
@@ -138,6 +160,7 @@ namespace CryptoRtd.Tests
                                 sub["type"] = "subscriptions";
                                 sub["channels"] = new JArray();
                                 await SendText(stream, sub.ToString(Formatting.None)).ConfigureAwait(false);
+                                if (!SendTickersOnSubscribe) continue;
 
                                 long n = Interlocked.Increment(ref _priceSeq);
                                 decimal px = 10000m + n;

@@ -1,4 +1,4 @@
-# Instalador CryptoRtd
+﻿# Instalador CryptoRtd
 
 Instalador [Inno Setup 6](https://jrsoftware.org/isinfo.php) por usuário (sem admin) para o add-in CryptoRtd XLL.
 
@@ -6,7 +6,7 @@ Instalador [Inno Setup 6](https://jrsoftware.org/isinfo.php) por usuário (sem a
 
 1. Verifica o pré-requisito .NET Framework 4.8 (`Release >= 528040`) e mostra mensagem clara se faltar.
 2. Detecta a bitness do Office instalado (64 ou 32 bits) lendo `ClickToRun\Configuration\Platform` em `HKLM64`/`HKLM`/`HKLM32`/`HKCU` e `Bitness` em `HKCU`/`HKLM`, com fallback para `IsWin64` (registrado no log do instalador).
-3. Copia os arquivos para a pasta escolhida (padrão `%LOCALAPPDATA%\CryptoRtd`, privada do usuário) e mantém apenas o XLL compatível (`CryptoRtdXll64-packed.xll` ou `CryptoRtdXll-packed.xll`). `UsePreviousAppDir=no`: upgrades de v1.1.x instalados em `C:\CryptoRtd` passam a usar o diretório privado; o instalador remove o auto-load antigo e tenta apagar os arquivos conhecidos da pasta legada `C:\CryptoRtd` (sem tocar em outros arquivos).
+3. Copia os arquivos para a pasta escolhida (padrão `%LOCALAPPDATA%\CryptoRtd`, privada do usuário) e mantém apenas o XLL compatível (`CryptoRtdXll64-packed.xll` ou `CryptoRtdXll-packed.xll`). `UsePreviousAppDir=no`: upgrades de v1.1.x instalados em `C:\CryptoRtd` passam a usar o diretório privado; o instalador remove o auto-load antigo e tenta apagar os arquivos conhecidos da pasta legada `C:\CryptoRtd` (sem tocar em outros arquivos). No diretório de destino, `[InstallDelete]` remove DLLs/PDBs/XML gerenciados soltos e `.xll`/`.dna` de desenvolvimento antigos (`CryptoRtdXll`, `Binance.Net`, `CryptoExchange.Net`, `Newtonsoft.Json`, `WebSocket4Net`, `SuperSocket.ClientEngine`, `NLog`, `ExcelDna.Integration/Loader/ManagedHost`) antes de copiar os `*-packed.xll` atuais; `config.json`, logs, sample e arquivos desconhecidos do usuário são preservados (testado por `tests/Test-InstallerUpgrade.ps1`).
 4. Registra o XLL como add-in de auto-load do Excel em `HKCU\Software\Microsoft\Office\<versao>\Excel\Options` (`OPEN` / `OPENn`), com o caminho entre aspas, comparação case-insensitive/trim e remoção de entradas antigas do CryptoRtd por nome exato do arquivo (preserva NATSExcel/RedisExcel/CcxtExcel). Se o registro falhar, avisa e registra no log.
 5. Copia a planilha de exemplo `CryptoRtd-Sample.xlsx` (4 abas: `Binance RTD`, `Coinbase RTD`, `Binance Futures RTD`, `Historico UDF`), `LEIA-ME.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` e `config.example.json`. **O `config.json` do usuário nunca é sobrescrito** — ele fica em `%LOCALAPPDATA%\CryptoRtd\config.json` ou ao lado do XLL e é criado/editado pelo usuário a partir do exemplo.
 6. Opcionalmente abre a planilha de exemplo ao final.
@@ -20,13 +20,13 @@ O XLL é autocontido: todas as DLLs gerenciadas (Binance.Net, CryptoExchange.Net
 ## Modo silencioso
 
 ```powershell
-CryptoRtdSetup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 A pasta padrão é `%LOCALAPPDATA%\CryptoRtd`; para outro diretório privado do usuário use, por exemplo, `/DIR="%LOCALAPPDATA%\CryptoRtdDev"`. Para não registrar o auto-load:
 
 ```powershell
-CryptoRtdSetup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
+CryptoRtdSetup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
 ```
 
 ## Desinstalação
@@ -36,9 +36,9 @@ O desinstalador remove o add-in do auto-load do Excel (comparando o nome exato d
 ## Build
 
 ```powershell
-iscc "/DAppVersion=1.2.0" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.1" "installer\CryptoRtd.iss"
 ```
 
-Saída: `installer\output\CryptoRtdSetup-1.2.0.exe`. O `ProductVersion`/`FileVersion` do executável refletem a versão informada em `/DAppVersion` (`VersionInfoVersion`, `VersionInfoCompany`, `VersionInfoDescription`, `VersionInfoOriginalFileName` etc.).
+Saída: `installer\output\CryptoRtdSetup-1.2.1.exe`. O `ProductVersion`/`FileVersion` do executável refletem a versão informada em `/DAppVersion` (`VersionInfoVersion`, `VersionInfoCompany`, `VersionInfoDescription`, `VersionInfoOriginalFileName` etc.). Teste isolado de upgrade/`[InstallDelete]`: `powershell -File tests\Test-InstallerUpgrade.ps1`.
 
 No CI, `CryptoRtdSetup.exe` (cópia sem versão) também é publicado na release para o link estável `releases/latest/download/CryptoRtdSetup.exe`, junto com `SHA256SUMS.txt`, `config.example.json` e `THIRD-PARTY-NOTICES.md`.

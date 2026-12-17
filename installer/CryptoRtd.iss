@@ -1,6 +1,6 @@
-; CryptoRtd installer + uninstaller (Inno Setup 6).
+﻿; CryptoRtd installer + uninstaller (Inno Setup 6).
 ;
-; Build:  iscc /DAppVersion=1.2.0 .\installer\CryptoRtd.iss
+; Build:  iscc /DAppVersion=1.2.1 .\installer\CryptoRtd.iss
 ; CI builds it on every run and attaches CryptoRtdSetup-<version>.exe and the
 ; stable copy CryptoRtdSetup.exe to v* tag releases (see .github/workflows/build.yml).
 ;
@@ -14,7 +14,7 @@
 #define AppPublisher "rspadim"
 #define AppUrl "https://github.com/rspadim/crypto-excel"
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.1"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\src\CryptoRtdXll\bin\Release\net48\publish"
@@ -93,19 +93,37 @@ Name: "excelautoload"; Description: "{cm:TaskAutoLoadDesc}"; GroupDescription: "
 Name: "{group}\{#AppName}"; Filename: "{uninstallexe}"; Comment: "Uninstall {#AppName}"
 
 [InstallDelete]
-; Remove loose managed DLLs from legacy/dev installs in the destination folder:
-; they can shadow the assemblies packed inside the self-contained XLL.
-Type: files; Name: "{app}\CryptoRtd.dll"
-Type: files; Name: "{app}\CryptoRtd.pdb"
+; Remove loose managed DLLs/PDBs (and unpacked dev .dna/.xll artifacts) from
+; legacy/dev installs in the destination folder: they can shadow the assemblies
+; packed inside the self-contained XLL. Current *-packed.xll files, user
+; config.json/logs, sample and unknown files are never listed here.
+Type: files; Name: "{app}\CryptoRtdXll.dll"
+Type: files; Name: "{app}\CryptoRtdXll.pdb"
 Type: files; Name: "{app}\Binance.Net.dll"
 Type: files; Name: "{app}\Binance.Net.pdb"
 Type: files; Name: "{app}\CryptoExchange.Net.dll"
 Type: files; Name: "{app}\CryptoExchange.Net.pdb"
 Type: files; Name: "{app}\Newtonsoft.Json.dll"
+Type: files; Name: "{app}\Newtonsoft.Json.pdb"
 Type: files; Name: "{app}\Newtonsoft.Json.xml"
 Type: files; Name: "{app}\WebSocket4Net.dll"
+Type: files; Name: "{app}\WebSocket4Net.pdb"
 Type: files; Name: "{app}\SuperSocket.ClientEngine.dll"
+Type: files; Name: "{app}\SuperSocket.ClientEngine.pdb"
 Type: files; Name: "{app}\NLog.dll"
+Type: files; Name: "{app}\NLog.pdb"
+Type: files; Name: "{app}\NLog.xml"
+Type: files; Name: "{app}\ExcelDna.Integration.dll"
+Type: files; Name: "{app}\ExcelDna.Integration.pdb"
+Type: files; Name: "{app}\ExcelDna.Integration.xml"
+Type: files; Name: "{app}\ExcelDna.Loader.dll"
+Type: files; Name: "{app}\ExcelDna.Loader.pdb"
+Type: files; Name: "{app}\ExcelDna.ManagedHost.dll"
+Type: files; Name: "{app}\ExcelDna.ManagedHost.pdb"
+Type: files; Name: "{app}\CryptoRtdXll.xll"
+Type: files; Name: "{app}\CryptoRtdXll64.xll"
+Type: files; Name: "{app}\CryptoRtdXll.dna"
+Type: files; Name: "{app}\CryptoRtdXll64.dna"
 
 [Files]
 ; Both packed XLLs are self-contained (Excel-DNA packs every managed dependency);

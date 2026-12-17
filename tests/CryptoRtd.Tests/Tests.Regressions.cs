@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -235,6 +235,8 @@ namespace CryptoRtd.Tests
         static void TestCoinbaseHandlersAndErrors()
         {
             Console.WriteLine("=== Coinbase pt-BR/decimal/TIME/errors exact/generic ===");
+            var wsSrv = new WsTestServer { SendTickersOnSubscribe = false };
+            CoinbaseAdapter.EndpointOverrideForTests = wsSrv.Url;
             var mgr = new SubscriptionManager();
             var adapter = new CoinbaseAdapter(mgr);
             string[] fields = { "BID","BID_SIZE","ASK","ASK_SIZE","LAST","LAST_SIZE","SIDE","OPEN","HIGH","LOW","VOL","VOL_30D","TRADE_ID","TIME","SYMBOL" };
@@ -297,6 +299,8 @@ namespace CryptoRtd.Tests
                 ((System.Collections.IDictionary)Field(adapterS, "_productCts")).Count == 0 &&
                 ((System.Collections.IDictionary)Field(adapterS, "_retryTasks")).Count == 0 &&
                 ((System.Collections.IDictionary)Field(adapterS, "_productPaths")).Count == 0);
+            CoinbaseAdapter.EndpointOverrideForTests = null;
+            wsSrv.Dispose();
         }
     }
 }

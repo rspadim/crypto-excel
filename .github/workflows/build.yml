@@ -1,4 +1,4 @@
-name: Build & Release CryptoRtd
+﻿name: Build & Release CryptoRtd
 
 on:
   push:
@@ -101,6 +101,12 @@ jobs:
             if ($attempt -lt 3) { Start-Sleep -Seconds 20 }
           }
           throw "innosetup install failed on all attempts"
+
+      - name: Installer upgrade/InstallDelete test
+        shell: pwsh
+        run: |
+          & 'tests/Test-InstallerUpgrade.ps1'
+          if (-not $?) { throw "installer upgrade test failed" }
 
       - name: Build installer and stage artifacts
         shell: pwsh

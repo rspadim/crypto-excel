@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -37,16 +37,28 @@ namespace CryptoRtd.Tests
                     SetAdapterConfig(mainConfig);
                     TestUdfAttributesAndTable();
                     TestUdfContentionAndCache();
+                    TestUdfCacheTtlPruneAndTimeout();
+                    TestUdfGlobalFetchLimitsAndCompaction();
+                    TestNLogRotationSmoke();
+                    TestSymbolValidationAsyncSingleFlightAndConcurrency();
                     TestCultureAndSubscriptionManager();
                     TestFuturesHandlers();
+                    TestFuturesErrorCloseUnknownFrames();
                     TestSpotHandlersAndPartialPayloads();
+                    TestLegacy24HPartialPayload();
                     TestCoinbaseHandlersAndErrors();
                     TestCoinbaseIdleDisconnectReconnectStress();
+                    TestCoinbaseLazyAndAttempts();
+                    TestStreamLimitsAndCircuit();
+                    TestStreamShutdownWithPendingConnect();
                     TestServerValidationAndReuse();
+                    TestClockIsolatedRefresh();
                     TestHistoryScalarDecode();
                     TestDriftPeriodicAndError();
                     TestSpotDedupAndNonexistentSymbol();
+                    TestFuturesBookDepthAndRawThrottle();
                     TestBaseSocketDisposeNonBlocking();
+                    TestWebSocketConnectTimeoutAndPendingDisconnect();
                     TestWebSocketAndVendorDispose();
                 }
                 if (live)

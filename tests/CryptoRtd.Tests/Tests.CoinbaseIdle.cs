@@ -1,5 +1,7 @@
-using System;
+﻿using System;
 using System.Collections;
+using System.IO;
+using System.Linq;
 using System.Threading;
 using CryptoRtdXll;
 
@@ -70,6 +72,14 @@ namespace CryptoRtd.Tests
                         ok == cycles && server.Connections >= cycles + 2,
                         "ok=" + ok + "/" + cycles + " conns=" + server.Connections +
                         " subMsgs=" + server.Subscribes + " disc=" + server.Disconnects);
+                    RtdLog.Flush();
+                    string logText = ReadLog(Path.Combine(_baseDir, "main-logs"));
+                    var sentLines = logText.Split(new[] { (char)13, (char)10 }, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(l => l.Contains("SubscribeTickers sent") && (l.Contains("RACE-") || l.Contains("CYCLE-")))
+                        .ToList();
+                    Check("coinbase reconnect attempt=1 (no extra retries after idle)",
+                        sentLines.Count >= cycles + 1 && sentLines.All(l => l.Contains("attempt=1")),
+                        "sent=" + sentLines.Count + " lines=" + string.Join(" | ", sentLines.Take(3)));
                 }
                 finally
                 {
