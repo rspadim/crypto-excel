@@ -106,12 +106,17 @@ function Release-Com($o) {
 
 function Close-OwnExcel($ctx) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
+  $ph = [ordered]@{}
   try { if ($ctx.Workbook) { $ctx.Workbook.Close($false) } } catch {}
+  $ph.WbCloseMs = $sw.ElapsedMilliseconds
   Release-Com $ctx.Workbook; $ctx.Workbook = $null
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+  $ph.Gc1Ms = $sw.ElapsedMilliseconds - $ph.WbCloseMs
   try { $ctx.Excel.Quit() } catch {}
+  $ph.QuitMs = $sw.ElapsedMilliseconds
   Release-Com $ctx.Excel; $ctx.Excel = $null
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+  $ph.Gc2Ms = $sw.ElapsedMilliseconds - $ph.QuitMs
   $p = Get-Process -Id $ctx.Pid -ErrorAction SilentlyContinue
   $killed = $false
   if ($p) {
@@ -121,7 +126,7 @@ function Close-OwnExcel($ctx) {
     }
   }
   $sw.Stop()
-  return [pscustomobject]@{ CloseMs = $sw.ElapsedMilliseconds; Killed = $killed }
+  return [pscustomobject]@{ CloseMs = $sw.ElapsedMilliseconds; Killed = $killed; Phases = $ph }
 }
 
 function Invoke-ComRetry([scriptblock]$action, [int]$attempts = 30) {
@@ -137,13 +142,16 @@ function Invoke-ComRetry([scriptblock]$action, [int]$attempts = 30) {
 
 function Get-Cell($ws, [string]$addr) {
   $rng = $null
-  try { $rng = $ws.Range($addr); return (Invoke-ComRetry { $rng.Value2 }) } finally { Release-Com $rng }
+  try {
+    $rng = Invoke-ComRetry { $ws.Range($addr) }
+    return (Invoke-ComRetry { $rng.Value2 })
+  } finally { Release-Com $rng }
 }
 
 function Set-Formula2($ws, [string]$addr, [string]$formula) {
   $rng = $null
   try {
-    $rng = $ws.Range($addr)
+    $rng = Invoke-ComRetry { $ws.Range($addr) }
     try { Invoke-ComRetry { $rng.Formula2 = $formula } | Out-Null }
     catch { Invoke-ComRetry { $rng.FormulaArray = $formula } | Out-Null }
   } finally { Release-Com $rng }
@@ -155,13 +163,13 @@ function Set-FormulaBlock($ws, [string]$addr, [string[]]$formulas) {
   $rng = $null
   $blockOk = $false
   try {
-    if ($addr -eq 'A1') { $rng = $ws.Range(("A1:A" + $formulas.Count)) } else { $rng = $ws.Range($addr) }
+    if ($addr -eq 'A1') { $rng = Invoke-ComRetry { $ws.Range(("A1:A" + $formulas.Count)) } } else { $rng = Invoke-ComRetry { $ws.Range($addr) } }
     try { Invoke-ComRetry { $rng.Formula = $arr } | Out-Null; $blockOk = $true } catch {}
   } finally { Release-Com $rng }
   if (-not $blockOk) {
     $anchor = $null
     try {
-      $anchor = $ws.Range($addr)
+      $anchor = Invoke-ComRetry { $ws.Range($addr) }
       for ($bi = 0; $bi -lt $formulas.Count; $bi++) {
         $cell = $null
         try {
@@ -177,7 +185,7 @@ function Set-FormulaBlock($ws, [string]$addr, [string[]]$formulas) {
 function Get-ColumnValues($ws, [int]$count, [string]$col = 'A') {
   $rng = $null
   try {
-    $rng = $ws.Range("$col`1`:$col$count")
+    $rng = Invoke-ComRetry { $ws.Range("$col`1`:$col$count") }
     $v = Invoke-ComRetry { $rng.Value2 }
     $out = New-Object System.Collections.Generic.List[object]
     if ($v -is [System.Array]) {
@@ -330,7 +338,7 @@ function Run-FanoutScenario {
     $res.formulas = $formulas.Count; $res.fillMs = $sw.ElapsedMilliseconds; $res.ready = $ready; $res.errors = $errors; $res.log = $stats
     Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     $res.close = Close-OwnExcel $ctx; $ctx = $null
-    Add-Check 'fanout' 'fast close' ($res.close.CloseMs -lt 8000 -and -not $res.close.Killed) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed)")
+    Add-Check 'fanout' 'fast close' ($res.close.CloseMs -lt 8000 -and -not $res.close.Killed) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed) phases=$($res.close.Phases | ConvertTo-Json -Compress)")
   } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
   return $res
 }
