@@ -60,7 +60,7 @@ jobs:
         shell: pwsh
         run: dotnet build src/CryptoRtdXll/CryptoRtdXll.csproj -c Release --no-restore --nologo
 
-      - name: Verify packed XLL output
+      - name: Verify packed XLL output (PE machine + resource table)
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ steps.version.outputs.version }}
@@ -69,25 +69,9 @@ jobs:
             @{ Path = 'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll64-packed.xll'; Machine = 0x8664 },
             @{ Path = 'src/CryptoRtdXll/bin/Release/net48/publish/CryptoRtdXll-packed.xll'; Machine = 0x14c }
           )
-          $required = @(
-            'CRYPTORTDXLL', 'BINANCE.NET', 'CRYPTOEXCHANGE.NET', 'NEWTONSOFT.JSON',
-            'WEBSOCKET4NET', 'SUPERSOCKET.CLIENTENGINE', 'NLOG'
-          )
           foreach ($f in $files) {
-            $path = $f.Path
-            if (-not (Test-Path -LiteralPath $path)) { throw "missing packed XLL: $path" }
-            $bytes = [IO.File]::ReadAllBytes($path)
-            if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "not a PE file: $path" }
-            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
-            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-            if ($machine -ne $f.Machine) { throw ("unexpected PE machine 0x{0:X} for {1} (expected 0x{2:X})" -f $machine, $path, $f.Machine) }
-            $text = [Text.Encoding]::ASCII.GetString($bytes)
-            foreach ($name in $required) {
-              if ($text -notmatch ('packed:' + [Regex]::Escape($name))) {
-                throw "packed resource 'packed:$name' missing in $path"
-              }
-            }
-            Write-Host ("OK $path machine=0x{0:X} size={1}" -f $machine, $bytes.Length)
+            & '.github/scripts/verify-xll.ps1' -Path $f.Path -ExpectedMachine $f.Machine
+            if (-not $?) { throw "verify-xll failed for $($f.Path)" }
           }
           $managed = 'src/CryptoRtdXll/bin/Release/net48/CryptoRtdXll.dll'
           $asm = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $managed).Path)
@@ -96,6 +80,14 @@ jobs:
             throw "assembly version $($asm.Version) does not match expected $expected"
           }
           Write-Host "OK assembly version $($asm.Version)"
+
+      - name: Offline tests (config.json/UDF/regressions)
+        shell: pwsh
+        run: |
+          dotnet restore tests/CryptoRtd.Tests/CryptoRtd.Tests.csproj --locked-mode --nologo
+          if ($LASTEXITCODE -ne 0) { throw "test restore failed" }
+          & 'tests/Run-HistoryTests.ps1' -SkipXllBuild -NoRestore
+          if ($LASTEXITCODE -ne 0) { throw "offline tests failed (exit $LASTEXITCODE)" }
 
       - name: Install Inno Setup
         shell: pwsh
@@ -140,6 +132,7 @@ jobs:
           Copy-Item -LiteralPath 'README.md' -Destination dist
           Copy-Item -LiteralPath 'LICENSE' -Destination dist
           Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.md' -Destination dist
+          Copy-Item -LiteralPath 'config.example.json' -Destination dist
 
           # SHA256SUMS.txt (excluding itself) for release integrity verification.
           $sums = Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object {

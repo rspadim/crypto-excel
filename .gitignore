@@ -17,3 +17,7 @@ site/
 Thumbs.db
 desktop.ini
 ~$*.xlsx
+
+# Persistent tests
+tests/**/bin/
+tests/**/obj/

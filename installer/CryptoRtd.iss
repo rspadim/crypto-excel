@@ -32,6 +32,8 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}/issues
 DefaultDirName={localappdata}\CryptoRtd
+; Always default to the per-user private directory, including when upgrading from v1.1.x.
+UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableDirPage=no
 ; Per-user install (no admin): the add-in registers its own COM ProgId under HKCU.
@@ -99,6 +101,7 @@ Source: "{#RepoRoot}\samples\CryptoRtd-Sample.xlsx"; DestDir: "{app}"; Flags: ig
 Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; DestName: "LEIA-ME.md"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\CryptoRtd-Sample.xlsx"; Description: "{cm:OpenSample}"; Flags: postinstall shellexec skipifsilent nowait
@@ -383,6 +386,43 @@ begin
   end;
 end;
 
+procedure CleanupLegacySharedInstall(const CurrentDir: String);
+var
+  LegacyDir: String;
+  I, Removed: Integer;
+  Files: TArrayOfString;
+begin
+  LegacyDir := 'C:\CryptoRtd';
+  if CompareText(RemoveBackslashUnlessRoot(CurrentDir), LegacyDir) = 0 then Exit;
+  if not DirExists(LegacyDir) then Exit;
+  SetArrayLength(Files, 7);
+  Files[0] := 'CryptoRtdXll64-packed.xll';
+  Files[1] := 'CryptoRtdXll-packed.xll';
+  Files[2] := 'CryptoRtd-Sample.xlsx';
+  Files[3] := 'LEIA-ME.md';
+  Files[4] := 'README.md';
+  Files[5] := 'LICENSE';
+  Files[6] := 'THIRD-PARTY-NOTICES.md';
+  Removed := 0;
+  for I := 0 to GetArrayLength(Files) - 1 do
+  begin
+    if FileExists(LegacyDir + '\' + Files[I]) then
+    begin
+      if DeleteFile(LegacyDir + '\' + Files[I]) then
+      begin
+        Removed := Removed + 1;
+        Log('Legacy shared install file removed: ' + LegacyDir + '\' + Files[I]);
+      end
+      else
+        Log('WARN: could not remove legacy file (close Excel?): ' + LegacyDir + '\' + Files[I]);
+    end;
+  end;
+  if RemoveDir(LegacyDir) then
+    Log('Legacy shared install directory removed: ' + LegacyDir)
+  else if Removed > 0 then
+    Log('WARN: legacy directory kept (contains other files or in use): ' + LegacyDir);
+end;
+
 function CurrentXllPath(): String;
 begin
   if Is64BitOffice then
@@ -397,7 +437,9 @@ var
   V: String;
 begin
   Result := False;
-  if RegQueryStringValue(Root, ClassPrefix + 'crypto', 'CLSID', V) then
+  // Excel-DNA writes ProgId\CLSID as a subkey whose default value is the GUID.
+  if RegQueryStringValue(Root, ClassPrefix + 'crypto\CLSID', '', V) or
+     RegQueryStringValue(Root, ClassPrefix + 'crypto', 'CLSID', V) then
     Result := (CompareText(V, Chr(123) + '0C4B8374-4DDF-3328-BE1B-77A613C4464A' + Chr(125)) = 0)
       or (CompareText(V, Chr(123) + '6CB82B03-9067-350B-B12E-AC69C8499FD7' + Chr(125)) = 0);
 end;
@@ -478,6 +520,8 @@ begin
 
     if RemoveStaleExcelEntries(CurrentXllPath()) > 0 then
       Log('Stale CryptoRtd entries removed');
+
+    CleanupLegacySharedInstall(ExpandConstant('{app}'));
 
     if WizardIsTaskSelected('excelautoload') then
     begin

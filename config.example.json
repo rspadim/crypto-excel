@@ -1,0 +1,17 @@
+{
+  "log": {
+    "level": "Info",
+    "levels": {
+      "Rtd": "Debug",
+      "WebSocket": "Trace",
+      "BinanceNet": "Warn"
+    },
+    "directory": "",
+    "nlogConfig": ""
+  },
+  "binance": {
+    "apiKey": "",
+    "secret": ""
+  },
+  "historyRefreshSec": 10
+}
