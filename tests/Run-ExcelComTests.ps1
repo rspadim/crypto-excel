@@ -303,7 +303,7 @@ function Set-FormulaBlock($ws, [string]$addr, [string[]]$formulas) {
       for ($bi = 0; $bi -lt $formulas.Count; $bi++) {
         $cell = $null
         try {
-          $cell = $anchor.Offset($bi, 0)
+          $cell = Invoke-ComRetry { $anchor.Offset($bi, 0) }
           try { Invoke-ComRetry { $cell.Formula = $formulas[$bi] } | Out-Null }
           catch { $script:formulaBlockRejects = @($script:formulaBlockRejects) + $formulas[$bi] }
         } finally { Release-Com $cell }
@@ -376,10 +376,18 @@ function Measure-IdleCpu([int]$pid2, [int]$seconds = 5) {
   return [pscustomobject]@{ CpuPct = $cpuPct; PrivateMB = [math]::Round($p.PrivateMemorySize64 / 1MB, 1); WsMB = [math]::Round($p.WorkingSet64 / 1MB, 1); Threads = $p.Threads.Count; Handles = $p.HandleCount }
 }
 
+function Add-Worksheet($ctx, [string]$sheetName) {
+  $ws = Invoke-ComRetry { $ctx.Workbook.Worksheets.Add() }
+  if (-not [string]::IsNullOrEmpty($sheetName)) {
+    Invoke-ComRetry { $ws.Name = $sheetName } | Out-Null
+  }
+  return $ws
+}
+
 function Initialize-Sheet($ctx, [string]$sheetName = 'Dados') {
-  $ctx.Workbook = $ctx.Excel.Workbooks.Add()
-  $ws = $ctx.Workbook.Worksheets.Item(1)
-  $ws.Name = $sheetName
+  $ctx.Workbook = Invoke-ComRetry { $ctx.Excel.Workbooks.Add() }
+  $ws = Invoke-ComRetry { $ctx.Workbook.Worksheets.Item(1) }
+  Invoke-ComRetry { $ws.Name = $sheetName } | Out-Null
   return $ws
 }
 
@@ -615,8 +623,8 @@ function Run-UdfScenario {
     }
     Add-Check 'udf' 'spill 100 trades header+rows' $spillOk ("A1=$(Get-Cell $ws 'A1') A2=$(Get-Cell $ws 'A2')")
 
-    $ws2 = $ctx.Workbook.Worksheets.Add(); $ws2.Name = 'F9'
-    $ws2.Range('A5').Value2 = 'BTCUSDT'
+    $ws2 = Add-Worksheet $ctx 'F9'
+    Invoke-ComRetry { $ws2.Range('A5').Value2 = 'BTCUSDT' } | Out-Null
     Set-Formula2 $ws2 'D5' '=CRYPTORTD_HISTORY(A5,5)'
     for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws2 'D5') -eq 'SYMBOL') { break } }
     $beforeCalc = Get-FetchCount $env.LogFile 'BTCUSDT' 5
@@ -629,7 +637,7 @@ function Run-UdfScenario {
     Start-Sleep -Milliseconds 1800
     $ctx.Excel.CalculateFullRebuild()
     $afterRebuild = Wait-FetchAtLeast $env.LogFile 'BTCUSDT' 5 ($afterFull + 1) 6000
-    $ws2.Range('A5').Value2 = 'ETHUSDT'
+    Invoke-ComRetry { $ws2.Range('A5').Value2 = 'ETHUSDT' } | Out-Null
     $ctx.Excel.Calculate()
     $afterArg = Wait-FetchAtLeast $env.LogFile 'ETHUSDT' 5 1 6000
     Add-Check 'udf' 'nonvolatile: Calculate/Application.Calculate does not refresh clean cell' ($afterCalc -eq $beforeCalc) ("before=$beforeCalc afterCalc=$afterCalc")
@@ -637,7 +645,7 @@ function Run-UdfScenario {
     Add-Check 'udf' 'nonvolatile: CalculateFullRebuild refreshes' ($afterRebuild -ge $afterFull + 1) ("afterFull=$afterFull afterRebuild=$afterRebuild")
     Add-Check 'udf' 'nonvolatile: precedent change + Calculate refreshes' ($afterArg -ge 1) ("fetchEth=$afterArg")
 
-    $ws3 = $ctx.Workbook.Worksheets.Add(); $ws3.Name = 'Cooldown'
+    $ws3 = Add-Worksheet $ctx 'Cooldown'
     Set-Formula2 $ws3 'A1' '=CRYPTORTD_HISTORY_VOLATILE("SOLUSDT",5)'
     for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 200; if ((Get-Cell $ws3 'A1') -eq 'SYMBOL') { break } }
     $beforeVol = Get-FetchCount $env.LogFile 'SOLUSDT' 5
@@ -770,23 +778,50 @@ function Run-SampleScenario {
     $names = @(Get-WorksheetNames $ctx)
     $ws = Get-WorksheetByName $ctx 'Binance RTD'
     $wsU = Get-WorksheetByName $ctx 'Historico UDF'
+    $wsC = Get-WorksheetByName $ctx 'Coinbase RTD'
+    $wsF = Get-WorksheetByName $ctx 'Binance Futures RTD'
     $b7 = $null; $u = $null; $j10 = $null
+    $pct = $null; $pctText = ''; $clockVal = $null; $clockText = ''
+    $cbTime = $null; $cbText = ''; $futTime = $null; $futText = ''
+    $udfC = $null; $udfCText = ''; $udfF = $null; $udfFText = ''
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt 15000) {
-      Start-Sleep -Milliseconds 250
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    $asyncReady = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 300
       $b7 = Get-Cell $ws 'B7'
       $u = Get-Cell $wsU 'B10'
       $j10 = Get-Cell $wsU 'J10'
-      if (($b7 -is [double] -or $b7 -is [decimal]) -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL') { break }
+      $pct = Get-Cell $ws 'B20'
+      $pctText = [string](Get-CellText $ws 'B20')
+      $clockVal = Get-Cell $ws 'B29'
+      $clockText = [string](Get-CellText $ws 'B29')
+      $cbTime = Get-Cell $wsC 'B20'
+      $cbText = [string](Get-CellText $wsC 'B20')
+      $futTime = Get-Cell $wsF 'B11'
+      $futText = [string](Get-CellText $wsF 'B11')
+      $udfC = Get-Cell $wsU 'C11'
+      $udfCText = [string](Get-CellText $wsU 'C11')
+      $udfF = Get-Cell $wsU 'F11'
+      $udfFText = [string](Get-CellText $wsU 'F11')
+      $bOk = (Test-NumericCellValue $b7) -and ([double]$b7 -gt 100) -and -not (Test-CellErrorValue $b7)
+      $uOk = $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL'
+      $pctOk = (Test-NumericCellValue $pct) -and -not (Test-CellErrorValue $pct) -and ($pctText -match '%')
+      $clockOk = (Test-NumericCellValue $clockVal) -and -not (Test-CellErrorValue $clockVal) -and ($clockText -match '[/:]')
+      $cbOk = (Test-NumericCellValue $cbTime) -and -not (Test-CellErrorValue $cbTime) -and ($cbText -match '[/:]')
+      $futOk = (Test-NumericCellValue $futTime) -and -not (Test-CellErrorValue $futTime) -and ($futText -match '[/:]')
+      $udfCOk = ($null -ne $udfC) -and -not (Test-CellErrorValue $udfC) -and -not [string]::IsNullOrWhiteSpace($udfCText) -and $udfCText -notmatch '###'
+      $udfFOk = (Test-NumericCellValue $udfF) -and -not (Test-CellErrorValue $udfF) -and ($udfFText -match '[/:]') -and $udfFText -notmatch '###'
+      if ($bOk -and $uOk -and $pctOk -and $clockOk -and $cbOk -and $futOk -and $udfCOk -and $udfFOk) { $asyncReady = $true; break }
     }
     $sw.Stop()
     Add-Check 'sample' '4 real sheets + sample values (dynamic UDF spill)' (
       $names.Count -eq 4 -and ($names -join '|') -eq 'Binance RTD|Coinbase RTD|Binance Futures RTD|Historico UDF' -and
-      ($b7 -is [double] -or $b7 -is [decimal]) -and $b7 -gt 100 -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL'
+      (Test-NumericCellValue $b7) -and ([double]$b7 -gt 100) -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL'
     ) ("sheets=$($names -join ',') B7=$b7 UDF=$u UDFJ=$j10 ms=$($sw.ElapsedMilliseconds)")
+    Add-Check 'sample' 'async RTD/Coinbase/Futures/UDF fields populated before visual checks' $asyncReady (
+      "ms=$($sw.ElapsedMilliseconds) B20=$pct/$pctText B29=$clockVal/$clockText CoinbaseB20=$cbTime/$cbText FuturesB11=$futTime/$futText UDFC=$udfC/$udfCText UDFF=$udfF/$udfFText")
 
-    $wsC = Get-WorksheetByName $ctx 'Coinbase RTD'
-    $wsF = Get-WorksheetByName $ctx 'Binance Futures RTD'
     $c7 = Get-Cell $ws 'C7'
     $a5 = Get-Cell $ws 'A5'
     $fmtPct = Get-CellFormat $ws 'B20'
@@ -869,11 +904,11 @@ function Run-MultiScenario {
     $ctxA = Start-OwnExcel $env
     $ctxB = Start-OwnExcel $env
     $wsA = Initialize-Sheet $ctxA 'A'
-    $wsA.Range('A1').Formula = '=RTD("crypto",,"CLOCK")'
-    $wsA.Range('A2').Formula = '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
+    Set-Formula2 $wsA 'A1' '=RTD("crypto",,"CLOCK")'
+    Set-Formula2 $wsA 'A2' '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
     $wsB = Initialize-Sheet $ctxB 'B'
-    $wsB.Range('A1').Formula = '=RTD("crypto",,"CLOCK")'
-    $wsB.Range('A2').Formula = '=RTD("crypto",,"BINANCE","ETHUSDT","BID")'
+    Set-Formula2 $wsB 'A1' '=RTD("crypto",,"CLOCK")'
+    Set-Formula2 $wsB 'A2' '=RTD("crypto",,"BINANCE","ETHUSDT","BID")'
     $bBefore = $null; $aBefore = $null
     for ($i = 0; $i -lt 40; $i++) {
       Start-Sleep -Milliseconds 250
@@ -941,6 +976,21 @@ function Run-IlliquidScenario {
   return $res
 }
 
+function Test-CellErrorValue($v) {
+  if ($null -eq $v) { return $false }
+  if ($v -is [int] -and $v -lt 0 -and $v -gt -2147483648) { return $true }
+  if ($v -is [string] -and ($v -match '^(ERROR|#(N/A|VALUE|REF|NAME|NUM|DIV|SPILL|NULL))' -or $v -eq '<?>' -or $v -eq '<!>')) { return $true }
+  return $false
+}
+
+function Test-NumericCellValue($v) {
+  if ($null -eq $v) { return $false }
+  if ($v -is [double] -or $v -is [decimal] -or $v -is [datetime]) { return $true }
+  if ($v -is [int]) { return ($v -ge 0) }
+  if ($v -is [long]) { return ($v -ge 0) }
+  return $false
+}
+
 function Wait-NumericCell($ws, [string]$addr, [int]$timeoutMs = 10000) {
   $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
   $v = $null
@@ -1002,7 +1052,7 @@ function Run-OpsScenario {
     # In-place symbol edit + second worksheet formula.
     Set-Formula2 $ws 'A2' '=RTD("crypto",,"BINANCE","SOLUSDT","BID")'
     $sol = Wait-NumericCell $ws 'A2'
-    $ws2 = $ctx.Workbook.Worksheets.Add(); $ws2.Name = 'Ops2'
+    $ws2 = Add-Worksheet $ctx 'Ops2'
     Set-Formula2 $ws2 'A2' '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
     $ws2b = Wait-NumericCell $ws2 'A2'
     $stats = Get-LogStats $env.LogFile
