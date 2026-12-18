@@ -560,7 +560,7 @@ namespace Binance.Net
         {
             stream.Socket = socket;
             socket.SetEnabledSslProtocols(protocols);
-            socket.OnClose += () => Socket_OnClose(stream);
+            socket.OnClose += () => Socket_OnClose(stream, socket);
             socket.OnError += Socket_OnError;
             socket.OnError += ex => { try { stream.StreamResult?.InvokeError(ex); } catch { } };
             socket.OnOpen += Socket_OnOpen;
@@ -597,17 +597,22 @@ namespace Binance.Net
             try { stream.StreamResult?.InvokeError(new BinanceStreamException(message)); } catch { }
         }
 
-        private void Socket_OnClose(object sender)
+        private void Socket_OnClose(BinanceStream con, IWebsocket closedSocket)
         {
-            var con = (BinanceStream)sender;
             bool startReconnect = false;
             bool invokeClosed = false;
             lock (sockets)
             {
+                // Ignore stale close events from a socket replaced by a newer
+                // reconnect attempt.
+                if (!ReferenceEquals(con.Socket, closedSocket))
+                    return;
+                con.CloseVersion++;
                 if (con.Reconnecting)
                 {
                     // A socket used by the reconnect loop closed/timed out; the
-                    // loop itself owns the next attempt and terminal signaling.
+                    // loop compares CloseVersion/IsClosed after Connect and
+                    // retries or emits the terminal error/closed itself.
                     return;
                 }
                 if (!disposed && reconnectBehaviour == ReconnectBehaviour.AutoReconnect && con.TryReconnect && sockets.Contains(con))
@@ -663,6 +668,7 @@ namespace Binance.Net
 
                     IWebsocket oldSocket = null;
                     IWebsocket attemptSocket = null;
+                    int closeVersionBefore;
                     lock (sockets)
                     {
                         if (disposed || !con.TryReconnect || !sockets.Contains(con))
@@ -671,6 +677,7 @@ namespace Binance.Net
                         attemptSocket = SocketFactory.CreateWebsocket(log, con.Url);
                         AttachSocket(con, attemptSocket);
                         con.Socket = attemptSocket;
+                        closeVersionBefore = con.CloseVersion;
                     }
                     try { oldSocket?.Dispose(); } catch { }
 
@@ -683,29 +690,41 @@ namespace Binance.Net
                     {
                         lastError = ex.Message;
                     }
-                    if (connected)
+                    bool stop;
+                    bool closedDuringConnect = false;
+                    lock (sockets)
                     {
-                        bool stop;
-                        lock (sockets)
+                        stop = disposed || !con.TryReconnect || !sockets.Contains(con) ||
+                            !ReferenceEquals(con.Socket, attemptSocket);
+                        if (!stop)
                         {
-                            stop = disposed || !con.TryReconnect || !sockets.Contains(con);
-                            if (!stop)
+                            if (con.CloseVersion != closeVersionBefore)
+                                closedDuringConnect = true;
+                            if (!closedDuringConnect && (attemptSocket.IsClosed || !attemptSocket.IsOpen))
+                                closedDuringConnect = true;
+                            if (connected && !closedDuringConnect)
                             {
                                 con.Reconnecting = false;
                                 log.Write(LogVerbosity.Info, "Reconnected");
                             }
                         }
-                        if (stop)
-                            try { attemptSocket.Dispose(); } catch { }
+                    }
+                    if (stop)
+                    {
+                        try { attemptSocket.Dispose(); } catch { }
                         return;
                     }
-
-                    if (string.IsNullOrEmpty(lastError) || lastError == "connect failed")
+                    if (connected && !closedDuringConnect)
+                        return;
+                    if (connected)
+                        lastError = "socket closed during connect";
+                    else if (string.IsNullOrEmpty(lastError) || lastError == "connect failed")
                         lastError = "connect returned false";
                     try { attemptSocket.Dispose(); } catch { }
                     bool stopped;
                     lock (sockets)
-                        stopped = disposed || !con.TryReconnect || !sockets.Contains(con);
+                        stopped = disposed || !con.TryReconnect || !sockets.Contains(con) ||
+                            !ReferenceEquals(con.Socket, attemptSocket);
                     if (stopped)
                         return;
                     log.Write(LogVerbosity.Debug, "Reconnect attempt " + attempt + "/" + attempts + " failed: " + lastError);

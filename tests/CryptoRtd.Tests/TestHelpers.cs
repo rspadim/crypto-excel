@@ -170,6 +170,7 @@ namespace CryptoRtd.Tests
         public static int DisposedTotal;
         public static ManualResetEventSlim Gate;
         public readonly List<bool> ConnectOutcomes = new List<bool>();
+        public Action<FakeSocket, int> AfterConnectHook;
         public int Connects;
         public int Closes;
         public DateTime ConnectUtc;
@@ -195,6 +196,10 @@ namespace CryptoRtd.Tests
             bool result = true;
             if (attempt <= ConnectOutcomes.Count) result = ConnectOutcomes[attempt - 1];
             IsOpen = result; IsClosed = !result;
+            if (result && AfterConnectHook != null)
+            {
+                try { AfterConnectHook(this, attempt); } catch { }
+            }
             if (result)
             {
                 try { OnOpen?.Invoke(); } catch { }
@@ -208,6 +213,10 @@ namespace CryptoRtd.Tests
         public void EmitMessage(string message)
         {
             try { OnMessage?.Invoke(message); } catch { }
+        }
+        public void RaiseCloseEvent()
+        {
+            try { OnClose?.Invoke(); } catch { }
         }
         public void Send(string data) { }
         public Task Close()
@@ -231,6 +240,7 @@ namespace CryptoRtd.Tests
     {
         public readonly List<FakeSocket> Created = new List<FakeSocket>();
         public readonly List<bool> ConnectOutcomes = new List<bool>();
+        public Action<FakeSocket, int> ConfigureSocket;
         public IWebsocket CreateWebsocket(Log log, string url)
         {
             var s = new FakeSocket();
@@ -240,6 +250,7 @@ namespace CryptoRtd.Tests
                 Created.Add(s);
                 if (index < ConnectOutcomes.Count)
                     s.ConnectOutcomes.Add(ConnectOutcomes[index]);
+                if (ConfigureSocket != null) ConfigureSocket(s, index);
             }
             return s;
         }

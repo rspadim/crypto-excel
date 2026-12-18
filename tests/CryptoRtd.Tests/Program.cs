@@ -69,7 +69,7 @@ namespace CryptoRtd.Tests
                     TestVendorReconnectLoopAndShutdown();
                     TestVendorWsServerReconnect();
                     TestSpotAdapterReconnectAndTerminalErrors();
-                    TestFuturesFirstValueWatchdog();
+                    TestFuturesSilentStreamStaysPending();
                     TestSymbolValidationCacheTimeoutAndRetries();
                     TestBaseSocketDisposeNonBlocking();
                     TestWebSocketConnectTimeoutAndPendingDisconnect();

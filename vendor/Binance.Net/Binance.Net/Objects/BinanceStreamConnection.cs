@@ -9,6 +9,7 @@ namespace Binance.Net.Objects
     {
         internal bool TryReconnect { get; set; } = true;
         internal bool Reconnecting { get; set; }
+        internal int CloseVersion { get; set; }
         internal string Url { get; set; }
         internal Action<string> MessageHandler { get; set; }
         internal CancellationTokenSource ReconnectCts { get; } = new CancellationTokenSource();

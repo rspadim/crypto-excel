@@ -132,6 +132,88 @@ namespace CryptoRtd.Tests
                 try { client2.Dispose(); } catch { }
             }
 
+            // 4a) Close event fires during Connect() while reconnect loop owns it;
+            // even if the fake still reports open, generation mismatch triggers retry.
+            var fac4 = new FakeSocketFactory();
+            fac4.ConnectOutcomes.AddRange(new[] { true, true, true });
+            fac4.ConfigureSocket = (sock, idx) =>
+            {
+                if (idx == 1) sock.AfterConnectHook = (s, attempt) => s.RaiseCloseEvent();
+            };
+            var client4 = new BinanceSocketClient(new BinanceSocketClientOptions
+            {
+                ReconnectTryInterval = TimeSpan.FromMilliseconds(30),
+                MaxReconnectAttempts = 3
+            });
+            client4.SocketFactory = fac4;
+            int messages4 = 0, closed4 = 0, terminal4 = 0;
+            try
+            {
+                var res4 = client4.SubscribeToSymbolTicker("SOLUSDT", d => Interlocked.Increment(ref messages4));
+                bool ok4 = res4 != null && res4.Success && res4.Data != null;
+                if (ok4)
+                {
+                    res4.Data.Closed += () => Interlocked.Increment(ref closed4);
+                    res4.Data.Error += ex => { if (ex is BinanceStreamException) Interlocked.Increment(ref terminal4); };
+                }
+                fac4.Created[0].EmitMessage(TickerJson("SOLUSDT", 10m, 11m, 10m));
+                fac4.Created[0].Close();
+                bool retried = WaitUntil(() => fac4.Created.Count == 3 && fac4.Created[2].Connects == 1, 5000);
+                Thread.Sleep(120);
+                fac4.Created[2].EmitMessage(TickerJson("SOLUSDT", 20m, 21m, 20m));
+                Check("vendor reconnect close during Connect (event only) retries and publishes",
+                    ok4 && retried && fac4.Created[1].Disposed && !fac4.Created[2].Disposed &&
+                    VendorSocketCount(client4) == 1 && Volatile.Read(ref closed4) == 0 &&
+                    Volatile.Read(ref terminal4) == 0 && Volatile.Read(ref messages4) == 2,
+                    "ok=" + ok4 + " created=" + fac4.Created.Count + " retried=" + retried +
+                    " closed=" + closed4 + " terminal=" + terminal4 + " msgs=" + messages4 +
+                    " sockets=" + VendorSocketCount(client4));
+            }
+            finally
+            {
+                try { client4.Dispose(); } catch { }
+            }
+
+            // 4b) Socket closes during Connect() on every reconnect attempt:
+            // bounded exhaustion removes orphan and emits terminal error+closed.
+            var fac5 = new FakeSocketFactory();
+            fac5.ConnectOutcomes.AddRange(new[] { true, true, true });
+            fac5.ConfigureSocket = (sock, idx) =>
+            {
+                if (idx >= 1) sock.AfterConnectHook = (s, attempt) => s.Close();
+            };
+            var client5 = new BinanceSocketClient(new BinanceSocketClientOptions
+            {
+                ReconnectTryInterval = TimeSpan.FromMilliseconds(25),
+                MaxReconnectAttempts = 2
+            });
+            client5.SocketFactory = fac5;
+            int closed5 = 0, terminal5 = 0;
+            try
+            {
+                var res5 = client5.SubscribeToSymbolTicker("ADAUSDT", d => { });
+                bool ok5 = res5 != null && res5.Success && res5.Data != null;
+                if (ok5)
+                {
+                    res5.Data.Closed += () => Interlocked.Increment(ref closed5);
+                    res5.Data.Error += ex => { if (ex is BinanceStreamException) Interlocked.Increment(ref terminal5); };
+                }
+                fac5.Created[0].Close();
+                bool term5 = WaitUntil(() => Volatile.Read(ref closed5) == 1, 5000);
+                Thread.Sleep(250);
+                Check("vendor reconnect close during Connect on all attempts exhausts and signals",
+                    ok5 && term5 && fac5.Created.Count == 3 && VendorSocketCount(client5) == 0 &&
+                    Volatile.Read(ref terminal5) == 1 && Volatile.Read(ref closed5) == 1 &&
+                    fac5.Created.All(s => s.Disposed),
+                    "ok=" + ok5 + " created=" + fac5.Created.Count + " sockets=" + VendorSocketCount(client5) +
+                    " closed=" + closed5 + " terminal=" + terminal5 +
+                    " disposed=" + fac5.Created.All(s => s.Disposed));
+            }
+            finally
+            {
+                try { client5.Dispose(); } catch { }
+            }
+
             // 3) Dispose during reconnect cancels pending wait and creates no further sockets.
             var fac3 = new FakeSocketFactory();
             fac3.ConnectOutcomes.AddRange(new[] { true, false, false, false, false });
@@ -216,18 +298,16 @@ namespace CryptoRtd.Tests
 
         static void TestSpotAdapterReconnectAndTerminalErrors()
         {
-            Console.WriteLine("=== spot adapter reconnect/watchdog/protocol errors/cells ===");
+            Console.WriteLine("=== spot adapter reconnect/protocol errors/silent valid stream/cells ===");
             var savedDefaultOptions = GetDefaultBinanceSocketOptions();
             int oldReconnectAttempts = BinanceAdapter.SocketReconnectMaxAttempts;
             int oldReconnectMs = BinanceAdapter.SocketReconnectIntervalMs;
-            int oldWatchdog = BinanceAdapter.FirstValueWatchdogMs;
             int oldValidationAttempts = BinanceAdapter.ValidationAttempts;
             int oldValidationDelay = BinanceAdapter.ValidationRetryDelayMs;
             try
             {
                 BinanceAdapter.SocketReconnectMaxAttempts = 3;
                 BinanceAdapter.SocketReconnectIntervalMs = 30;
-                BinanceAdapter.FirstValueWatchdogMs = 5000;
                 BinanceAdapter.ValidationAttempts = 1;
                 BinanceAdapter.ValidationRetryDelayMs = 20;
                 SymbolValidation.ResetCacheForTests();
@@ -305,8 +385,8 @@ namespace CryptoRtd.Tests
                     adapterP.UnsubscribeAllStreams();
                 }
 
-                // 4) Validated symbol accepted by WS but sending no data triggers watchdog ERROR.
-                BinanceAdapter.FirstValueWatchdogMs = 250;
+                // 4) Validated symbol accepted by WS with no immediate frames (illiquid
+                // stream) stays <?> with no false ERROR and publishes when data arrives.
                 var mgrW = new SubscriptionManager();
                 var adapterW = new BinanceAdapter(mgrW);
                 var facW = new FakeSocketFactory();
@@ -315,10 +395,22 @@ namespace CryptoRtd.Tests
                 adapterW.Subscribe("BINANCE", "SILENTUSDT", "BID", -1);
                 bool activeW = WaitUntil(() => facW.Created.Count == 1 &&
                     ((IDictionary)Field(adapterW, "_states")).Values.Cast<object>().Any(s => (bool)Field(s, "Active")), 3000);
-                bool watchdogError = WaitUntil(() => object.Equals(PathValue(mgrW, "BINANCE//SILENTUSDT/BID"), "ERROR: subscribe failed"), 3000);
-                Check("spot adapter first-value watchdog resolves silent stream to ERROR",
-                    activeW && watchdogError && ((IDictionary)Field(adapterW, "_states")).Count == 0,
-                    "active=" + activeW + " cell=" + PathValue(mgrW, "BINANCE//SILENTUSDT/BID"));
+                bool noFalseError = true;
+                var swW = Stopwatch.StartNew();
+                while (swW.ElapsedMilliseconds < 700)
+                {
+                    Thread.Sleep(50);
+                    var valNow = PathValue(mgrW, "BINANCE//SILENTUSDT/BID");
+                    if (object.Equals(valNow, "ERROR: subscribe failed")) { noFalseError = false; break; }
+                }
+                object pendingValue = PathValue(mgrW, "BINANCE//SILENTUSDT/BID");
+                facW.Created[0].EmitMessage(TickerJson("SILENTUSDT", 55m, 56m, 55.5m));
+                bool laterValue = WaitUntil(() => object.Equals(PathValue(mgrW, "BINANCE//SILENTUSDT/BID"), 55m), 2000);
+                Check("spot validated silent stream stays pending (no false ERROR) and later publishes",
+                    activeW && noFalseError && object.Equals(pendingValue, "<?>") && laterValue &&
+                    ((IDictionary)Field(adapterW, "_states")).Count == 1,
+                    "active=" + activeW + " noFalseError=" + noFalseError + " pending=" + pendingValue +
+                    " later=" + laterValue + " value=" + PathValue(mgrW, "BINANCE//SILENTUSDT/BID"));
                 adapterW.UnsubscribeAllStreams();
             }
             finally
@@ -327,7 +419,6 @@ namespace CryptoRtd.Tests
                 SymbolValidation.ResetCacheForTests();
                 BinanceAdapter.SocketReconnectMaxAttempts = oldReconnectAttempts;
                 BinanceAdapter.SocketReconnectIntervalMs = oldReconnectMs;
-                BinanceAdapter.FirstValueWatchdogMs = oldWatchdog;
                 BinanceAdapter.ValidationAttempts = oldValidationAttempts;
                 BinanceAdapter.ValidationRetryDelayMs = oldValidationDelay;
                 if (savedDefaultOptions != null)
@@ -335,17 +426,15 @@ namespace CryptoRtd.Tests
             }
         }
 
-        static void TestFuturesFirstValueWatchdog()
+        static void TestFuturesSilentStreamStaysPending()
         {
-            Console.WriteLine("=== futures first-value watchdog resolves silent stream to ERROR ===");
-            int oldWatchdog = BinanceFuturesAdapter.FirstValueWatchdogMs;
+            Console.WriteLine("=== futures validated silent stream stays pending without false ERROR ===");
             int oldConnect = BinanceFuturesAdapter.ConnectWatchdogMs;
             int oldAttempts = BinanceFuturesAdapter.ValidationAttempts;
             int oldDelay = BinanceFuturesAdapter.ValidationRetryDelayMs;
             var oldFactory = BinanceFuturesAdapter.RawClientFactoryForTests;
             try
             {
-                BinanceFuturesAdapter.FirstValueWatchdogMs = 300;
                 BinanceFuturesAdapter.ConnectWatchdogMs = 1500;
                 BinanceFuturesAdapter.ValidationAttempts = 1;
                 BinanceFuturesAdapter.ValidationRetryDelayMs = 20;
@@ -353,18 +442,39 @@ namespace CryptoRtd.Tests
                 SymbolValidation.CheckOverrideForTests = (k, s) => false;
                 using (var srv = new WsTestServer())
                 {
-                    // Accepts the connection but never sends a frame.
+                    // Accepts the connection but never sends a frame (illiquid valid stream).
                     BinanceFuturesAdapter.RawClientFactoryForTests = uri => new RawWebSocketClient(new Uri(srv.Url));
                     var mgr = new SubscriptionManager();
                     var adapter = new BinanceFuturesAdapter(mgr);
                     Sub(mgr, 1, "BINANCE_FUTURES", "SILENTFUT", "BID");
                     adapter.Subscribe("BINANCE_FUTURES", "SILENTFUT", "BID", -1);
-                    bool err = WaitUntil(() => object.Equals(PathValue(mgr, "BINANCE_FUTURES//SILENTFUT/BID"), "ERROR: subscribe failed"), 5000);
-                    Check("futures first-value watchdog resolves silent stream to ERROR",
-                        err && ((IDictionary)Field(adapter, "_socketStates")).Count == 0 &&
-                        ((IDictionary)Field(adapter, "_pathRefs")).Count == 0 &&
-                        ((IDictionary)Field(adapter, "_sockets")).Count == 0,
-                        "err=" + err + " cell=" + PathValue(mgr, "BINANCE_FUTURES//SILENTFUT/BID") +
+                    bool connected = WaitUntil(() =>
+                    {
+                        var states = (IDictionary)Field(adapter, "_socketStates");
+                        return states.Count == 1 && states.Values.Cast<object>().Any(s =>
+                        {
+                            var c = Field(s, "Client") as RawWebSocketClient;
+                            return c != null && c.IsConnected;
+                        });
+                    }, 3000);
+                    bool noFalseError = true;
+                    var sw = Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < 700)
+                    {
+                        Thread.Sleep(50);
+                        if (object.Equals(PathValue(mgr, "BINANCE_FUTURES//SILENTFUT/BID"), "ERROR: subscribe failed"))
+                        {
+                            noFalseError = false;
+                            break;
+                        }
+                    }
+                    object pending = PathValue(mgr, "BINANCE_FUTURES//SILENTFUT/BID");
+                    Check("futures validated silent stream stays pending without false ERROR",
+                        connected && noFalseError && object.Equals(pending, "<?>") &&
+                        ((IDictionary)Field(adapter, "_socketStates")).Count == 1 &&
+                        ((IDictionary)Field(adapter, "_sockets")).Count == 1,
+                        "connected=" + connected + " noFalseError=" + noFalseError + " pending=" + pending +
+                        " states=" + ((IDictionary)Field(adapter, "_socketStates")).Count +
                         " sockets=" + ((IDictionary)Field(adapter, "_sockets")).Count);
                     adapter.Stop();
                 }
@@ -372,7 +482,6 @@ namespace CryptoRtd.Tests
             finally
             {
                 BinanceFuturesAdapter.RawClientFactoryForTests = oldFactory;
-                BinanceFuturesAdapter.FirstValueWatchdogMs = oldWatchdog;
                 BinanceFuturesAdapter.ConnectWatchdogMs = oldConnect;
                 BinanceFuturesAdapter.ValidationAttempts = oldAttempts;
                 BinanceFuturesAdapter.ValidationRetryDelayMs = oldDelay;
@@ -390,7 +499,6 @@ namespace CryptoRtd.Tests
             int oldSpotDelay = BinanceAdapter.ValidationRetryDelayMs;
             int oldFutAttempts = BinanceFuturesAdapter.ValidationAttempts;
             int oldFutDelay = BinanceFuturesAdapter.ValidationRetryDelayMs;
-            int oldFutWatchdog = BinanceFuturesAdapter.FirstValueWatchdogMs;
             string initialCfg = InitialConfigPath();
             string cfgDir = NewTempDir("sv-r7-cfg");
             string cfgPath = cfgDir + "\\config.json";
@@ -558,7 +666,6 @@ namespace CryptoRtd.Tests
                 BinanceAdapter.ValidationRetryDelayMs = oldSpotDelay;
                 BinanceFuturesAdapter.ValidationAttempts = oldFutAttempts;
                 BinanceFuturesAdapter.ValidationRetryDelayMs = oldFutDelay;
-                BinanceFuturesAdapter.FirstValueWatchdogMs = oldFutWatchdog;
                 ApplyRtdLogConfig(initialCfg);
                 SetAdapterConfig(initialCfg);
             }

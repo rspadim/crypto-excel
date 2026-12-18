@@ -30,7 +30,6 @@ namespace CryptoRtd
         internal static int BaseRetryDelayMs = 500;
         internal static int ValidationAttempts = 3;
         internal static int ValidationRetryDelayMs = 400;
-        internal static int FirstValueWatchdogMs = 8000;
         internal static int SocketReconnectMaxAttempts = 5;
         internal static int SocketReconnectIntervalMs = 5000;
         internal static int CircuitBreakerThreshold = 8;
@@ -1305,34 +1304,6 @@ namespace CryptoRtd
             FailState(state, "ERROR: subscribe failed", reason);
         }
 
-        private void StartFirstValueWatchdog(StreamState state, string kind)
-        {
-            int timeout = Math.Max(50, FirstValueWatchdogMs);
-            var token = _cts.Token;
-            var task = Task.Run(async () =>
-            {
-                try
-                {
-                    await Task.Delay(timeout, token).ConfigureAwait(false);
-                    if (_stopped || token.IsCancellationRequested) return;
-                    bool current;
-                    lock (_sync)
-                    {
-                        current = IsStateCurrentLocked(state) && state.Cache == null;
-                    }
-                    if (!current) return;
-                    FailState(state, "ERROR: subscribe failed",
-                        kind + " stream produced no data within " + timeout + "ms (symbol may be invalid/unavailable)");
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    if (!_stopped) Log.Debug(ex, "First value watchdog failed instrument={0}", state.Instrument);
-                }
-            });
-            TrackTask(task);
-        }
-
         private void LaunchSubscription(StreamState state, string kind,
             Func<Task<CallResult<BinanceStreamSubscription>>> subscribe)
         {
@@ -1438,7 +1409,6 @@ namespace CryptoRtd
                                     }
                                 };
                                 Log.Info("Binance {0} subscribed instrument={1}", kind, state.Instrument);
-                                StartFirstValueWatchdog(state, kind);
                                 return;
                             }
                             RecordConnectFailure();

@@ -687,6 +687,48 @@ function Run-MultiScenario {
   return $res
 }
 
+function Run-IlliquidScenario {
+  $env = New-ScenarioEnv 'illiquid' 10
+  $ctx = $null; $ws = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'Illiquid'
+    Set-Formula2 $ws 'A1' '=RTD("crypto",,"BINANCE","SEUR","BID")'
+    Set-Formula2 $ws 'A2' '=RTD("crypto",,"BINANCE_FUTURES_COIN_TRADE","XRPUSD_270326","TRADE_ID")'
+    Set-Formula2 $ws 'A3' '=RTD("crypto",,"BINANCE","NOSUCH11USDT","BID")'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $seur = $null; $xrp = $null; $nosuch = $null; $nosuchErrorSeen = $false
+    while ($sw.ElapsedMilliseconds -lt 20000) {
+      Start-Sleep -Milliseconds 500
+      $seur = Get-Cell $ws 'A1'; $xrp = Get-Cell $ws 'A2'; $nosuch = Get-Cell $ws 'A3'
+      if ($nosuch -is [string] -and $nosuch.StartsWith('ERROR')) { $nosuchErrorSeen = $true }
+      if ($sw.ElapsedMilliseconds -ge 10500 -and $nosuchErrorSeen) { break }
+    }
+    while ($sw.ElapsedMilliseconds -lt 10500) {
+      Start-Sleep -Milliseconds 250
+      $seur = Get-Cell $ws 'A1'; $xrp = Get-Cell $ws 'A2'; $nosuch = Get-Cell $ws 'A3'
+      if ($nosuch -is [string] -and $nosuch.StartsWith('ERROR')) { $nosuchErrorSeen = $true }
+    }
+    $seur = Get-Cell $ws 'A1'; $xrp = Get-Cell $ws 'A2'; $nosuch = Get-Cell $ws 'A3'
+    $seurOk = ($seur -eq '<?>') -or ($seur -is [double] -or $seur -is [decimal] -or $seur -is [int])
+    $xrpOk = ($xrp -eq '<?>') -or ($xrp -is [double] -or $xrp -is [decimal] -or $xrp -is [int])
+    $nosuchOk = ($nosuch -is [string] -and $nosuch.StartsWith('ERROR: subscribe failed'))
+    $lines = Get-LogLines $env.LogFile
+    $falseWatchdog = @($lines | Where-Object { $_ -match 'produced no data|stream produced no data' }).Count
+    $stats = Get-LogStats $env.LogFile
+    Add-Check 'illiquid' 'SEUR and XRPUSD_270326 silent/valid streams have no false ERROR (pending or value)' ($seurOk -and $xrpOk) ("SEUR=$seur XRP=$xrp ms=$($sw.ElapsedMilliseconds)")
+    Add-Check 'illiquid' 'NOSUCH11USDT still returns short ERROR' $nosuchOk ("nosuch=$nosuch")
+    Add-Check 'illiquid' 'no false first-value watchdog warning/error in log' ($falseWatchdog -eq 0 -and $stats.Error -eq 0) ("watchdogWarn=$falseWatchdog error=$($stats.Error) warn=$($stats.Warn) lines=$($stats.Lines)")
+    $res.seur = $seur; $res.xrp = $xrp; $res.nosuch = $nosuch; $res.log = $stats
+    Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally {
+    Release-Com $ws
+    if ($ctx) { Close-OwnExcel $ctx | Out-Null }
+  }
+  return $res
+}
+
 $scenarios = if ($Scenario -eq 'all') { @('lazy','adversarial','fanout','udf','cpu','sample','multi') } else { @($Scenario) }
 try {
   foreach ($s in $scenarios) {
@@ -699,6 +741,7 @@ try {
       'cpu' { Run-CpuScenario }
       'sample' { Run-SampleScenario }
       'multi' { Run-MultiScenario }
+      'illiquid' { Run-IlliquidScenario }
       default { throw "unknown scenario: $s" }
     }
     $allResults.scenarios[$s] = $r
