@@ -1,6 +1,6 @@
 ; CryptoRtd installer + uninstaller (Inno Setup 6).
 ;
-; Build:  iscc /DAppVersion=1.2.2 .\installer\CryptoRtd.iss
+; Build:  iscc /DAppVersion=1.2.3 .\installer\CryptoRtd.iss
 ; CI builds it on every run and attaches CryptoRtdSetup-<version>.exe and the
 ; stable copy CryptoRtdSetup.exe to v* tag releases (see .github/workflows/build.yml).
 ;
@@ -14,7 +14,7 @@
 #define AppPublisher "rspadim"
 #define AppUrl "https://github.com/rspadim/crypto-excel"
 #ifndef AppVersion
-  #define AppVersion "1.2.2"
+  #define AppVersion "1.2.3"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\src\CryptoRtdXll\bin\Release\net48\publish"
@@ -90,7 +90,7 @@ spanish.BitnessUndetected=No se pudo detectar la arquitectura de Office; usando 
 Name: "excelautoload"; Description: "{cm:TaskAutoLoadDesc}"; GroupDescription: "{cm:GroupAddin}"
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{uninstallexe}"; Comment: "Uninstall {#AppName}"
+Name: "{group}\Desinstalar {#AppName}"; Filename: "{uninstallexe}"; Comment: "Uninstall {#AppName}"
 
 [InstallDelete]
 ; Remove loose managed DLLs/PDBs (and unpacked dev .dna/.xll artifacts) from
@@ -142,6 +142,7 @@ Filename: "{app}\CryptoRtd-Sample.xlsx"; Description: "{cm:OpenSample}"; Flags: 
 [Code]
 var
   Is64BitOffice: Boolean;
+  BitnessUndetectedWarning: Boolean;
 
 function DetectNet48(): Boolean;
 var
@@ -211,6 +212,7 @@ begin
       end;
   end;
   Result := IsWin64;
+  BitnessUndetectedWarning := True;
   if Result then
     Log('WARN: Office bitness not detected; defaulting to 64-bit (IsWin64=true)')
   else
@@ -428,7 +430,7 @@ begin
   LegacyDir := 'C:\CryptoRtd';
   if CompareText(RemoveBackslashUnlessRoot(CurrentDir), LegacyDir) = 0 then Exit;
   if not DirExists(LegacyDir) then Exit;
-  SetArrayLength(Files, 7);
+  SetArrayLength(Files, 8);
   Files[0] := 'CryptoRtdXll64-packed.xll';
   Files[1] := 'CryptoRtdXll-packed.xll';
   Files[2] := 'CryptoRtd-Sample.xlsx';
@@ -436,6 +438,7 @@ begin
   Files[4] := 'README.md';
   Files[5] := 'LICENSE';
   Files[6] := 'THIRD-PARTY-NOTICES.md';
+  Files[7] := 'config.example.json';
   Removed := 0;
   for I := 0 to GetArrayLength(Files) - 1 do
   begin
@@ -525,19 +528,31 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  WarningText: String;
 begin
   if not DetectNet48() then
   begin
     Log('ERROR: .NET Framework 4.8 not found');
-    MsgBox(CustomMessage('NeedsNet48'), mbError, MB_OK);
+    SuppressibleMsgBox(CustomMessage('NeedsNet48'), mbError, MB_OK, IDOK);
     Result := False;
     Exit;
   end;
+  BitnessUndetectedWarning := False;
   Is64BitOffice := Detect64BitOffice();
   if Is64BitOffice then
     Log('Detected Office bitness: 64-bit')
   else
     Log('Detected Office bitness: 32-bit');
+  if BitnessUndetectedWarning then
+  begin
+    if Is64BitOffice then
+      WarningText := FmtMessage(CustomMessage('BitnessUndetected'), ['64 bits'])
+    else
+      WarningText := FmtMessage(CustomMessage('BitnessUndetected'), ['32 bits']);
+    Log('WARN: ' + WarningText);
+    SuppressibleMsgBox(WarningText, mbInformation, MB_OK, IDOK);
+  end;
   Result := True;
 end;
 
@@ -563,7 +578,7 @@ begin
       else
       begin
         Log('ERROR: could not register Excel auto-load for ' + CurrentXllPath());
-        MsgBox(CustomMessage('AutoLoadFailed'), mbInformation, MB_OK);
+        SuppressibleMsgBox(CustomMessage('AutoLoadFailed'), mbInformation, MB_OK, IDOK);
       end;
     end;
   end;

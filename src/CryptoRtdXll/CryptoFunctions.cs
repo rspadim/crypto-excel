@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ExcelDna.Integration;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NLog;
 
@@ -65,6 +66,7 @@ namespace CryptoRtdXll
 
         internal static Func<DateTime> UtcNowForTests;
         internal static Func<string, int, HistoryResult> FetchOverrideForTests;
+        internal static string HistoryEndpointOverrideForTests;
 
         static DateTime NowUtc()
         {
@@ -114,9 +116,8 @@ namespace CryptoRtdXll
 
             public static CachedHistory FromTable(object[,] table, string instrument)
             {
-                if (table == null || table.GetLength(1) < 7) return null;
+                if (table == null || table.GetLength(0) < 1 || table.GetLength(1) < 7) return null;
                 int rows = table.GetLength(0) - 1;
-                if (rows < 0) rows = 0;
                 var result = new CachedHistory
                 {
                     RowCount = rows,
@@ -131,26 +132,23 @@ namespace CryptoRtdXll
                 for (int i = 0; i < rows; i++)
                 {
                     int r = i + 1;
-                    result.TradeIds[i] = ToLong(table[r, 1]);
-                    result.Prices[i] = ToDecimal(table[r, 2]);
-                    result.Quantities[i] = ToDecimal(table[r, 3]);
-                    result.Times[i] = table[r, 4] is DateTime ? (DateTime)table[r, 4] : DateTime.MinValue;
-                    result.BestMatches[i] = table[r, 5] is bool && (bool)table[r, 5];
-                    result.BuyerMakers[i] = table[r, 6] is bool && (bool)table[r, 6];
+                    // Accept only the exact value types produced by BuildTable. Missing
+                    // or malformed fields must never be cached as 0/false/DateTime.MinValue.
+                    if (!(table[r, 1] is long) || (long)table[r, 1] <= 0) return null;
+                    if (!(table[r, 2] is decimal) || (decimal)table[r, 2] <= 0m) return null;
+                    if (!(table[r, 3] is decimal) || (decimal)table[r, 3] <= 0m) return null;
+                    if (!(table[r, 4] is DateTime)) return null;
+                    DateTime time = (DateTime)table[r, 4];
+                    if (time == DateTime.MinValue || time.Year < 2000) return null;
+                    if (!(table[r, 5] is bool) || !(table[r, 6] is bool)) return null;
+                    result.TradeIds[i] = (long)table[r, 1];
+                    result.Prices[i] = (decimal)table[r, 2];
+                    result.Quantities[i] = (decimal)table[r, 3];
+                    result.Times[i] = time;
+                    result.BestMatches[i] = (bool)table[r, 5];
+                    result.BuyerMakers[i] = (bool)table[r, 6];
                 }
                 return result;
-            }
-
-            static long ToLong(object value)
-            {
-                if (value is long) return (long)value;
-                try { return Convert.ToInt64(value, CultureInfo.InvariantCulture); } catch { return 0L; }
-            }
-
-            static decimal ToDecimal(object value)
-            {
-                if (value is decimal) return (decimal)value;
-                try { return Convert.ToDecimal(value, CultureInfo.InvariantCulture); } catch { return 0m; }
             }
 
             public object[,] ToTable()
@@ -395,13 +393,34 @@ namespace CryptoRtdXll
             if (IsMissing(arg)) return true;
             if (arg is string) return false;
             if (arg is bool) return false;
+            if (arg is decimal)
+            {
+                // Check integrality in decimal (converting to double would round
+                // 10.0000000000000001m to 10 and silently accept a fractional limit).
+                decimal d = (decimal)arg;
+                if (d != decimal.Truncate(d) || d < 1m || d > MaxLimit) return false;
+                limit = (int)d;
+                return true;
+            }
+            if (arg is long)
+            {
+                long l = (long)arg;
+                if (l < 1 || l > MaxLimit) return false;
+                limit = (int)l;
+                return true;
+            }
+            if (arg is int || arg is short || arg is byte)
+            {
+                int n = Convert.ToInt32(arg, CultureInfo.InvariantCulture);
+                if (n < 1 || n > MaxLimit) return false;
+                limit = n;
+                return true;
+            }
             double value;
             try
             {
                 if (arg is double) value = (double)arg;
                 else if (arg is float) value = (float)arg;
-                else if (arg is decimal) value = (double)(decimal)arg;
-                else if (arg is int || arg is long || arg is short || arg is byte) value = Convert.ToDouble(arg, CultureInfo.InvariantCulture);
                 else return false;
             }
             catch { return false; }
@@ -603,7 +622,16 @@ namespace CryptoRtdXll
                     entry.LastAccessUtc = now;
                     CachedHistory compact = null;
                     if (result.Error == null && result.Table != null)
+                    {
                         compact = CachedHistory.FromTable(result.Table, instrument);
+                        if (compact == null)
+                        {
+                            // Malformed/partial table (e.g. test/vendor override): never
+                            // publish or cache rows coerced to 0/false/MinValue.
+                            result.Table = null;
+                            result.Error = "invalid response table";
+                        }
+                    }
                     if (compact != null)
                     {
                         entry.Table = compact;
@@ -658,7 +686,10 @@ namespace CryptoRtdXll
             Timer abortTimer = null;
             try
             {
-                string url = "https://api.binance.com/api/v3/historicalTrades?symbol=" +
+                string endpoint = HistoryEndpointOverrideForTests;
+                if (string.IsNullOrEmpty(endpoint))
+                    endpoint = "https://api.binance.com/api/v3/historicalTrades";
+                string url = endpoint + "?symbol=" +
                     Uri.EscapeDataString(instrument) + "&limit=" + limit.ToString(CultureInfo.InvariantCulture);
                 int abortMs = waitTimeoutMs > 0 ? waitTimeoutMs : RequestAbortMs;
                 int requestMs = abortMs >= int.MaxValue - 1000 ? int.MaxValue : abortMs + 1000;
@@ -666,7 +697,7 @@ namespace CryptoRtdXll
                 request.Method = "GET";
                 request.Timeout = requestMs;
                 request.ReadWriteTimeout = requestMs;
-                request.UserAgent = "CryptoRtd/1.2.2";
+                request.UserAgent = "CryptoRtd/1.2.3";
                 var localRequest = request;
                 abortTimer = new Timer(_ => { try { localRequest.Abort(); } catch { } }, null, abortMs, Timeout.Infinite);
                 using (var response = (HttpWebResponse)request.GetResponse())
@@ -729,10 +760,45 @@ namespace CryptoRtdXll
             }
         }
 
+        const long MinPlausibleTradeMs = 946684800000L;   // 2000-01-01T00:00:00Z
+        const long MaxPlausibleTradeMs = 253402300799999L; // 9999-12-31T23:59:59.999Z
+
         static object[,] BuildTable(string instrument, JArray arr)
         {
-            int rows = arr.Count + 1;
-            object[,] table = new object[rows, 7];
+            var rows = new List<object[]>();
+            if (arr != null)
+            {
+                foreach (var token in arr)
+                {
+                    var o = token as JObject;
+                    if (o == null) continue;
+                    long id;
+                    long ms;
+                    decimal price;
+                    decimal qty;
+                    bool bestMatch;
+                    bool buyerMaker;
+                    if (!long.TryParse(AsString(o["id"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out id) || id <= 0)
+                        continue;
+                    if (!decimal.TryParse(AsString(o["price"]), NumberStyles.Float, CultureInfo.InvariantCulture, out price) || price <= 0m)
+                        continue;
+                    if (!decimal.TryParse(AsString(o["qty"]), NumberStyles.Float, CultureInfo.InvariantCulture, out qty) || qty <= 0m)
+                        continue;
+                    if (!long.TryParse(AsString(o["time"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out ms) ||
+                        ms < MinPlausibleTradeMs || ms > MaxPlausibleTradeMs)
+                        continue;
+                    if (!bool.TryParse(AsString(o["isBestMatch"]), out bestMatch) ||
+                        !bool.TryParse(AsString(o["isBuyerMaker"]), out buyerMaker))
+                        continue;
+                    DateTime tradeTime;
+                    try { tradeTime = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime; }
+                    catch { continue; }
+                    rows.Add(new object[] { instrument, id, price, qty, tradeTime, bestMatch, buyerMaker });
+                }
+            }
+            // Header + valid rows only. Empty/invalid/partial payloads return a
+            // header-only matrix instead of publishing 0/false/1899/1970 rows.
+            object[,] table = new object[rows.Count + 1, 7];
             table[0, 0] = "SYMBOL";
             table[0, 1] = "TRADE_ID";
             table[0, 2] = "PRICE";
@@ -740,44 +806,11 @@ namespace CryptoRtdXll
             table[0, 4] = "TRADE_TIME";
             table[0, 5] = "IS_BEST_MATCH";
             table[0, 6] = "BUYER_IS_MAKER";
-            int r = 1;
-            foreach (var token in arr)
+            for (int i = 0; i < rows.Count; i++)
             {
-                var o = token as JObject;
-                if (o == null) continue;
-                long id = 0;
-                long ms = 0;
-                decimal price = 0m;
-                decimal qty = 0m;
-                bool bestMatch = false;
-                bool buyerMaker = false;
-                long.TryParse(AsString(o["id"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out id);
-                decimal.TryParse(AsString(o["price"]), NumberStyles.Float, CultureInfo.InvariantCulture, out price);
-                decimal.TryParse(AsString(o["qty"]), NumberStyles.Float, CultureInfo.InvariantCulture, out qty);
-                long.TryParse(AsString(o["time"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out ms);
-                bool.TryParse(AsString(o["isBestMatch"]), out bestMatch);
-                bool.TryParse(AsString(o["isBuyerMaker"]), out buyerMaker);
-                DateTime tradeTime = DateTime.MinValue;
-                if (ms > 0)
-                {
-                    try { tradeTime = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime; } catch { tradeTime = DateTime.MinValue; }
-                }
-                table[r, 0] = instrument;
-                table[r, 1] = id;
-                table[r, 2] = price;
-                table[r, 3] = qty;
-                table[r, 4] = tradeTime;
-                table[r, 5] = bestMatch;
-                table[r, 6] = buyerMaker;
-                r++;
-            }
-            if (r < rows)
-            {
-                object[,] trimmed = new object[r, 7];
-                for (int i = 0; i < r; i++)
-                    for (int j = 0; j < 7; j++)
-                        trimmed[i, j] = table[i, j];
-                return trimmed;
+                int r = i + 1;
+                for (int j = 0; j < 7; j++)
+                    table[r, j] = rows[i][j];
             }
             return table;
         }
@@ -785,7 +818,18 @@ namespace CryptoRtdXll
         static string AsString(JToken token)
         {
             if (token == null || token.Type == JTokenType.Null) return string.Empty;
-            return token.ToString();
+            var value = token as JValue;
+            if (value != null)
+            {
+                object raw = value.Value;
+                if (raw == null) return string.Empty;
+                string text = raw as string;
+                if (text != null) return text;
+                var formattable = raw as IFormattable;
+                if (formattable != null) return formattable.ToString(null, CultureInfo.InvariantCulture);
+                return Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty;
+            }
+            return token.ToString(Formatting.None);
         }
 
         static object[,] CloneMatrix(object[,] source)

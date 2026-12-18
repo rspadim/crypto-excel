@@ -10,6 +10,8 @@ using NLog;
 using NLog.Config;
 using NLog.Filters;
 using NLog.Targets;
+using NLog.Targets.Wrappers;
+using System.Text.RegularExpressions;
 
 namespace CryptoRtdXll
 {
@@ -42,6 +44,8 @@ namespace CryptoRtdXll
         static volatile bool _initialized;
         static string _logDir;
         static string _logFile;
+        internal static string[] FallbackLogDirectoriesForTests;
+        internal static string SafeWriteFallbackRootForTests;
 
         public static string LogDirectory { get { Initialize(); return _logDir; } }
         public static string LogFile { get { Initialize(); return _logFile; } }
@@ -140,7 +144,8 @@ namespace CryptoRtdXll
         {
             try
             {
-                string baseDir = Path.GetTempPath();
+                string baseDir = !string.IsNullOrEmpty(SafeWriteFallbackRootForTests)
+                    ? SafeWriteFallbackRootForTests : Path.GetTempPath();
                 if (string.IsNullOrWhiteSpace(baseDir)) return;
                 string dir = Path.Combine(baseDir, "CryptoRtd", "logs");
                 Directory.CreateDirectory(dir);
@@ -176,21 +181,33 @@ namespace CryptoRtdXll
                 }
             }
 
-            try
+            var fallbackOverride = FallbackLogDirectoriesForTests;
+            if (fallbackOverride != null)
             {
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (!string.IsNullOrWhiteSpace(local))
-                    candidates.Add(new KeyValuePair<string, bool>(Path.Combine(local, "CryptoRtd", "logs"), false));
+                foreach (var path in fallbackOverride)
+                {
+                    if (!string.IsNullOrWhiteSpace(path))
+                        candidates.Add(new KeyValuePair<string, bool>(path, false));
+                }
             }
-            catch { }
+            else
+            {
+                try
+                {
+                    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if (!string.IsNullOrWhiteSpace(local))
+                        candidates.Add(new KeyValuePair<string, bool>(Path.Combine(local, "CryptoRtd", "logs"), false));
+                }
+                catch { }
 
-            try
-            {
-                string temp = Path.GetTempPath();
-                if (!string.IsNullOrWhiteSpace(temp))
-                    candidates.Add(new KeyValuePair<string, bool>(Path.Combine(temp, "CryptoRtd", "logs"), false));
+                try
+                {
+                    string temp = Path.GetTempPath();
+                    if (!string.IsNullOrWhiteSpace(temp))
+                        candidates.Add(new KeyValuePair<string, bool>(Path.Combine(temp, "CryptoRtd", "logs"), false));
+                }
+                catch { }
             }
-            catch { }
 
             foreach (var candidate in candidates)
             {
@@ -289,13 +306,27 @@ namespace CryptoRtdXll
 
         private static int PatternSpecificity(string pattern)
         {
-            int literal = 0, wildcards = 0;
+            int literal = 0, questions = 0, stars = 0;
             foreach (char c in pattern)
             {
-                if (c == '*' || c == '?') wildcards++;
+                if (c == '?') questions++;
+                else if (c == '*') stars++;
                 else literal++;
             }
-            return literal * 10 - wildcards;
+            // More literals always wins; with the same literal prefix a '?' is
+            // strictly more specific than a '*' (independent of JSON order), and
+            // an exact pattern beats a wildcard pattern.
+            return literal * 10000 + questions * 100 - stars;
+        }
+
+        private static FileTarget FindFileTarget(Target target)
+        {
+            if (target == null) return null;
+            var file = target as FileTarget;
+            if (file != null) return file;
+            var wrapper = target as WrapperTargetBase;
+            if (wrapper != null) return FindFileTarget(wrapper.WrappedTarget);
+            return null;
         }
 
         private static bool HasWildcard(string pattern)
@@ -415,18 +446,29 @@ namespace CryptoRtdXll
                     string discoveredLogFile = null;
                     foreach (var target in ruleTargets)
                     {
-                        var extFileTarget = target as FileTarget;
+                        var extFileTarget = FindFileTarget(target);
                         if (extFileTarget == null) continue;
                         try
                         {
                             string rendered = extFileTarget.FileName != null
                                 ? extFileTarget.FileName.Render(LogEventInfo.CreateNullEvent())
                                 : null;
-                            if (!string.IsNullOrWhiteSpace(rendered))
+                            if (string.IsNullOrWhiteSpace(rendered)) continue;
+                            if (!Path.IsPathRooted(rendered))
                             {
-                                discoveredLogFile = rendered;
-                                break;
+                                // NLog resolves relative paths against the process
+                                // base directory (often Program Files\Microsoft Office).
+                                // Resolve against log.directory and update the target
+                                // layout so the actual writer uses the same location.
+                                string rawLayout = extFileTarget.FileName.ToString();
+                                string template = string.IsNullOrWhiteSpace(rawLayout) ? rendered : rawLayout;
+                                string combined = Path.IsPathRooted(template) ? template : Path.Combine(dir, template);
+                                extFileTarget.FileName = combined;
+                                rendered = extFileTarget.FileName.Render(LogEventInfo.CreateNullEvent());
+                                if (string.IsNullOrWhiteSpace(rendered)) continue;
                             }
+                            discoveredLogFile = Path.GetFullPath(rendered);
+                            break;
                         }
                         catch { }
                     }
@@ -559,20 +601,52 @@ namespace CryptoRtdXll
             }
         }
 
+        internal static bool IsLineBreakOrControl(char c)
+        {
+            if (c == '\r' || c == '\n' || c == '\t' || c == '\u2028' || c == '\u2029' || c == '\u0085')
+                return true;
+            if (char.IsSurrogate(c)) return false;
+            var cat = CharUnicodeInfo.GetUnicodeCategory(c);
+            return cat == UnicodeCategory.Control || cat == UnicodeCategory.LineSeparator ||
+                cat == UnicodeCategory.ParagraphSeparator || cat == UnicodeCategory.Format;
+        }
+
         public static string SanitizeOneLine(string value, int max)
         {
             if (string.IsNullOrEmpty(value)) return string.Empty;
             var sb = new StringBuilder(value.Length);
             int limit = max > 0 ? max : 240;
-            foreach (char c in value)
+            bool truncated = false;
+            int i = 0;
+            while (i < value.Length)
             {
-                if (sb.Length >= limit) break;
-                if (c == '\r' || c == '\n' || c == '\t' || char.IsControl(c))
+                char c = value[i];
+                if (char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    if (sb.Length + 2 > limit) { truncated = true; break; }
+                    sb.Append(c).Append(value[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if (char.IsSurrogate(c))
+                {
+                    if (sb.Length >= limit) { truncated = true; break; }
                     sb.Append(' ');
-                else
-                    sb.Append(c);
+                    i++;
+                    continue;
+                }
+                if (IsLineBreakOrControl(c))
+                {
+                    if (sb.Length >= limit) { truncated = true; break; }
+                    sb.Append(' ');
+                    i++;
+                    continue;
+                }
+                if (sb.Length >= limit) { truncated = true; break; }
+                sb.Append(c);
+                i++;
             }
-            if (value.Length > limit) sb.Append("...");
+            if (truncated) sb.Append("...");
             return sb.ToString();
         }
 
@@ -593,7 +667,7 @@ namespace CryptoRtdXll
                 if (s != null) return "\"" + SanitizeOneLine(s, 240) + "\"";
                 var arr = value as Array;
                 if (arr != null) return "array[" + arr.Length + "]{" + value.GetType().Name + "}";
-                return truncate(SanitizeOneLine(Convert.ToString(value, CultureInfo.InvariantCulture), 240), 240);
+                return truncate(Convert.ToString(value, CultureInfo.InvariantCulture), 240);
             }
             catch
             {
@@ -630,15 +704,12 @@ namespace CryptoRtdXll
 
         public static string Truncate(string value, int max)
         {
-            return truncate(value, max);
+            return SanitizeOneLine(value, max < 1 ? 1 : max);
         }
 
         private static string truncate(string value, int max)
         {
-            if (value == null) return string.Empty;
-            if (max < 1) max = 1;
-            if (value.Length <= max) return value;
-            return value.Substring(0, max) + "...";
+            return SanitizeOneLine(value, max < 1 ? 1 : max);
         }
     }
 
@@ -650,12 +721,16 @@ namespace CryptoRtdXll
     public sealed class RtdLogTextWriter : TextWriter
     {
         readonly ILogger _logger;
+        readonly string _loggerName;
         readonly StringBuilder _buffer = new StringBuilder();
         readonly object _lock = new object();
+        static readonly Regex VendorTimestampRegex = new Regex(
+            @"^\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}:\d{2}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         public RtdLogTextWriter(string loggerName)
         {
-            _logger = RtdLog.For(loggerName);
+            _loggerName = string.IsNullOrWhiteSpace(loggerName) ? "Vendor" : loggerName;
+            _logger = RtdLog.For(_loggerName);
         }
 
         public override Encoding Encoding { get { return Encoding.UTF8; } }
@@ -702,7 +777,13 @@ namespace CryptoRtdXll
             string line = _buffer.ToString();
             _buffer.Length = 0;
             string safe = RtdLog.SanitizeOneLine(line, 2000);
-            int level = DetectLevel(line);
+            int level;
+            string payload;
+            ParseVendorLine(line, out level, out payload);
+            string throttleSection = RtdLog.SanitizeOneLine(
+                !string.IsNullOrEmpty(payload) ? payload : safe, 240);
+            string throttleKey = "vendor|" + _loggerName + "|" + level.ToString(CultureInfo.InvariantCulture) + "|" +
+                StableHash(throttleSection);
             try
             {
                 switch (level)
@@ -710,13 +791,13 @@ namespace CryptoRtdXll
                     case 0: _logger.Trace(safe); break;
                     case 1: _logger.Debug(safe); break;
                     case 3:
-                        if (LogThrottle.Allow("vendor|warn", 60000)) _logger.Warn(safe);
+                        if (LogThrottle.Allow(throttleKey, 60000)) _logger.Warn(safe);
                         break;
                     case 4:
-                        if (LogThrottle.Allow("vendor|error", 60000)) _logger.Error(safe);
+                        if (LogThrottle.Allow(throttleKey, 60000)) _logger.Error(safe);
                         break;
                     case 5:
-                        if (LogThrottle.Allow("vendor|fatal", 60000)) _logger.Fatal(safe);
+                        if (LogThrottle.Allow(throttleKey, 60000)) _logger.Fatal(safe);
                         break;
                     default: _logger.Info(safe); break;
                 }
@@ -724,28 +805,49 @@ namespace CryptoRtdXll
             catch { }
         }
 
-        // 0=Trace, 1=Debug, 2=Info, 3=Warn, 4=Error, 5=Fatal
-        private static int DetectLevel(string line)
+        static string StableHash(string text)
         {
-            if (string.IsNullOrEmpty(line)) return 2;
-            string[] parts = line.Split(new[] { '|' }, StringSplitOptions.None);
-            if (parts.Length >= 2)
+            uint hash = 2166136261u;
+            for (int i = 0; i < text.Length; i++)
             {
-                string token = parts[1].Trim().ToUpperInvariant();
-                if (token.StartsWith("TRACE") || token.StartsWith("VERBOSE")) return 0;
-                if (token.StartsWith("DEBUG")) return 1;
-                if (token.StartsWith("WARN")) return 3;
-                if (token.StartsWith("ERROR")) return 4;
-                if (token.StartsWith("FATAL") || token.StartsWith("CRITICAL")) return 5;
-                if (token.StartsWith("INFO")) return 2;
+                hash ^= text[i];
+                hash *= 16777619u;
             }
-            string upper = line.ToUpperInvariant();
-            if (upper.Contains("| ERROR |") || upper.Contains("| FATAL |")) return 4;
-            if (upper.Contains("| WARN |") || upper.Contains("| WARNING |")) return 3;
-            if (upper.Contains("| DEBUG |")) return 1;
-            if (upper.Contains("| TRACE |")) return 0;
-            if (upper.Contains("ERROR") && upper.Contains("EXCEPTION")) return 4;
-            return 2;
+            return hash.ToString("x8", CultureInfo.InvariantCulture);
+        }
+
+        // 0=Trace, 1=Debug, 2=Info, 3=Warn, 4=Error, 5=Fatal
+        private static void ParseVendorLine(string line, out int level, out string payload)
+        {
+            level = 2;
+            payload = null;
+            if (string.IsNullOrEmpty(line)) return;
+            string[] parts = line.Split(new[] { '|' }, StringSplitOptions.None);
+            if (parts.Length < 2) return;
+            // Only a leading vendor timestamp counts as a log header. Arbitrary
+            // payloads containing "|warn|" or "|ERROR|" must stay Info.
+            if (!VendorTimestampRegex.IsMatch(parts[0].Trim())) return;
+            string token = parts[1].Trim().ToUpperInvariant();
+            int parsed = -1;
+            if (token == "TRACE" || token == "VERBOSE") parsed = 0;
+            else if (token == "DEBUG") parsed = 1;
+            else if (token == "INFO" || token == "INFORMATION") parsed = 2;
+            else if (token == "WARN" || token == "WARNING") parsed = 3;
+            else if (token == "ERROR") parsed = 4;
+            else if (token == "FATAL" || token == "CRITICAL") parsed = 5;
+            if (parsed < 0) return;
+            level = parsed;
+            if (parts.Length > 2)
+            {
+                var sb = new StringBuilder();
+                for (int i = 2; i < parts.Length; i++)
+                {
+                    if (sb.Length > 0) sb.Append('|');
+                    sb.Append(parts[i]);
+                }
+                payload = sb.ToString().Trim();
+            }
+            else payload = string.Empty;
         }
     }
 }

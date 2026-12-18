@@ -12,9 +12,9 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-**Versão atual:** [v1.2.2](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.2)
+**Versão atual:** [v1.2.3](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.3)
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.2](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdSetup-1.2.2.exe))
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.3](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdSetup-1.2.3.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
@@ -34,7 +34,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador veri
 Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`):
 
 ```powershell
-CryptoRtdSetup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 Para instalar em outro diretório privado do usuário, por exemplo: `... /DIR="%LOCALAPPDATA%\CryptoRtdDev"`.
@@ -48,7 +48,7 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 Para verificar o download:
 
 ```powershell
-Get-FileHash .\CryptoRtdSetup-1.2.2.exe -Algorithm SHA256
+Get-FileHash .\CryptoRtdSetup-1.2.3.exe -Algorithm SHA256
 # compare com a linha correspondente de SHA256SUMS.txt
 ```
 
@@ -142,6 +142,7 @@ Observações:
 - **Limites/robustez:** até **64 streams ativos** por adaptador spot/futuros (campos do mesmo símbolo/espécie compartilham o stream); excedentes retornam `ERROR: stream limit reached` sem abrir socket. Conexões WebSocket usam timeout (5 s `ClientWebSocket` / 4 s `BaseSocket`), retry limitado com backoff e circuit breaker (8 falhas → aberto 8 s, falha rápida `ERROR: subscribe failed`), watchdog de conexão de 6 s para futuros (sem watchdog terminal de primeiro valor: stream válido ilíquido permanece `<?>` até dado). No spot, queda de conexão entra em loop de reconexão com backoff linear (máximo padrão 5 tentativas, teto de 30 s, socket novo via fábrica) e, se esgotar, remove o socket órfão, emite erro/closed, publica `ERROR: subscribe failed` nas células e descarta o socket; `Dispose`/`Stop` cancelam o loop sem reconexão pós-stop. Frames de erro/close/desconhecidos e falhas de deserialização publicam `ERROR: subscribe failed` e limpam o estado. `COINBASE` conecta lazily no primeiro subscribe (sem socket ocioso em workbooks só-Binance), desconecta quando ocioso e no reconnect normal envia na 1ª tentativa (até 8 tentativas em falha). O timer de entrega RTD é 500 ms (~2 Hz) com coalescência por célula; futuros usam top-of-book `depth5@500ms` em vez do `@bookTicker` sem throttle (reduz muito CPU/rede) e o `RawWebSocketClient` coalesce rajadas (100 ms, entrega o último quadro); com muitas células/streams a CPU ainda cresce proporcionalmente (reduza campos/streams se necessário).
 - Payloads parciais/inválidos (spot, futuros e `BINANCE_24H`) não publicam `0`/`false`/`1970`/`DateTime.MinValue`/`1m` falsos: o campo permanece `<?>` até chegar valor válido. Valores ausentes/inválidos de futuros (`r=""`, `T=0`, tokens ausentes) seguem a mesma regra; o modelo vendor `Binance24HPrice` é anulável para preservar presença.
 - Campos não implementados, intervalos fora de `0..14`, `depth` fora de `0..9`, argumentos extras, origem inválida ou limite inválido retornam uma mensagem curta `ERROR: ...` e **não** abrem stream. `<!>` é o fallback interno de campo não suportado. `CLOCK` aceita somente `=RTD("crypto",,"CLOCK")`.
+- Entrada `2026/12/18` (v1.2.3): sample com `Formula usada` em texto (sem RTD duplicado), UDFs dinâmicas lado a lado (limite 1..500), formatos visuais/percentual/data-hora, larguras/freeze/impressão, orientação de Protected View; UDF ignora linhas inválidas e aceita tokens numéricos em qualquer cultura; sanitização UTF-16/line separators; NLog wrappers/relativos/fallback e níveis `?`×`*`; instalador com `SuppressibleMsgBox`, aviso de bitness e atalho “Desinstalar CryptoRtd”; testes offline/live ampliados e estáticos de sample/instalador.
 - Entrada `2026/12/17` (v1.2.2): correção do loop de reconexão spot no vendor (backoff/limite/notificação/limpeza de órfão e fechamento durante `Connect()`), validação de símbolo com retry/erro claro, cache de validação com LRU/TTL/clear, descarte de `WebException.Response`, `SHA256SUMS.txt` LF puro validado por `sha256sum -c` e harness adversarial com listas válidas/inválidas separadas. Streams válidos ilíquidos permanecem `<?>` até o primeiro dado (sem watchdog terminal de primeiro valor).
 - Entrada `2026/12/17` (v1.2.1): `BID`/`ASK`/`BID_SIZE`/`ASK_SIZE`/`SPREAD` de futuros vêm do `depthUpdate` top-of-book via stream `@depth5@500ms` (rota `/public/ws/` em USD-M e `dstream.binance.com/ws/` em COIN-M; 2 Hz, sem o custo de CPU do `@bookTicker` sem throttle); `SETTLE_PRICE` lê `P` (estimated settle price); timestamps de Coinbase/24H são convertidos para hora local como os da Binance; `CLOSE` do ticker spot é o fechamento anterior (`PrevDayClosePrice`), igual ao `BINANCE_24H`; `INTERVAL` de candle é a string canônica (`1m`...`1M`); depth limpa níveis antigos quando o livro encolhe/vem vazio.
 - Legado: `BINANCE_24H` faz uma consulta REST por instrumento (com cache por instrumento e tratamento de erro padronizado; não atualiza continuamente). `BINANCE_HISTORY` aceita `(origem, símbolo, [campo], [limite])`, com campos `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `IS_BEST_MATCH` e `BUYER_IS_MAKER`; para evitar o limite de 255 caracteres de strings RTD do Excel, **somente `limite=1` é aceito** e o retorno é o valor escalar do campo escolhido no trade mais recente (`limite > 1` retorna `ERROR: use CRYPTORTD_HISTORY UDF for limit > 1`). Para tabelas históricas use as UDFs abaixo.
@@ -159,7 +160,7 @@ O Excel limita strings retornadas por RTD a 255 caracteres (por isso `BINANCE_HI
 - **`CRYPTORTD_HISTORY(instrument, [limit])`** — **não volátil** (`IsVolatile=false`): atualiza com **Ctrl+Alt+F9**, `Application.CalculateFull()`, `Application.CalculateFullRebuild()`, mudança de argumentos/precedentes ou macro. **Importante (testado no Excel 16.0):** um F9 simples/`Application.Calculate()` em célula limpa **não recalcula** UDF não volátil; use `Application.CalculateFullRebuild` (ou Ctrl+Alt+F9) para refresh garantido. Permite refresh explícito (single-flight + micro-cache de ~1,5 s para várias células da mesma rajada, sem cooldown longo).
 - **`CRYPTORTD_HISTORY_VOLATILE(instrument, [limit])`** — **volátil** (`IsVolatile=true`): recalcula nos cálculos/F9 automáticos, porém com **contenção forte**: cache por `(instrument, limit)` + cooldown `historyRefreshSec` do `config.json` (default 10 s, faixa 1..3600) **ancorado na conclusão do fetch** (não expira durante o próprio fetch), single-flight/deduplicação concorrente (várias células/chaves compartilham a mesma task), backoff de rate limit da Binance, timeout e erro cacheado curto. N recálculos dentro do cooldown retornam o cache sem nova requisição HTTP. O cache é **compacto** (sem `object[,]`/objetos boxed retidos), com TTL de inatividade 1 h, limite de 128 entradas/8 MB estimados e eviction LRU, e é limpo em `ServerTerminate`/`RtdLog.Shutdown`. Há **limite global** de 4 fetches concorrentes/fila 64 (excesso retorna `#N/A` curto) e orçamento de bloqueio por lote de `min(2 s, max(300 ms, historyRefreshSec/2))`; chaves distintas em excesso retornam `#N/A` e continuam em background para o próximo recálculo.
 - **Argumentos:** `instrument` Binance Spot (mesmas regras de símbolo/Unicode, trim+uppercase; inválido → `#VALUE!`); `limit` opcional inteiro `1..500` (default `100`; vazio/omitido = default; texto/negativo/zero/>500/não inteiro → `#VALUE!`). Erros de rede/API/limite retornam `#N/A` (curto, cacheado) e nunca derrubam o Excel.
-- **Retorno:** matriz com cabeçalho `SYMBOL | TRADE_ID | PRICE | QUANTITY | TRADE_TIME | IS_BEST_MATCH | BUYER_IS_MAKER` e uma linha por trade (até `limit`; a primeira linha é sempre o cabeçalho, inclusive com 0 trades). `TRADE_TIME` é `DateTime` local; preços/quantidades são `decimal`; flags são booleanas. Em Excel com arrays dinâmicos a fórmula derrama a tabela; em versões antigas selecione o intervalo (ex.: `B10:H20`) e confirme com Ctrl+Shift+Enter como fórmula matricial. A planilha de exemplo traz a aba **`Historico UDF`** com exemplos das duas UDFs.
+- **Retorno:** matriz com cabeçalho `SYMBOL | TRADE_ID | PRICE | QUANTITY | TRADE_TIME | IS_BEST_MATCH | BUYER_IS_MAKER` e uma linha por trade (até `limit`; a primeira linha é sempre o cabeçalho, inclusive com 0 trades). `TRADE_TIME` é `DateTime` local; preços/quantidades são `decimal`; flags são booleanas. Linhas parciais/inválidas do JSON (id/preço/quantidade/tempo/flags ausentes ou inválidos, tempo em segundos etc.) são ignoradas — nunca viram `0`/`false`/`1899`/`1970`; payload sem linhas válidas retorna só o cabeçalho. Em Excel 365 com arrays dinâmicos a fórmula em célula única (ex.: `B10` e `J10` na amostra) derrama a tabela e acompanha `limite` 1..500; em versões antigas selecione `B10:H<1+limite>` (ou `J10:P<1+limite>`) e confirme com Ctrl+Shift+Enter. A planilha de exemplo traz a aba **`Historico UDF`** com os dois exemplos dinâmicos lado a lado e instruções.
 - **Refresh/macro:** **Ctrl+Alt+F9**, `Application.CalculateFull()` ou `Application.CalculateFullRebuild()` (e mudança de argumentos/precedentes) atualiza `CRYPTORTD_HISTORY`; **F9 simples/`Application.Calculate()` em célula limpa não recalcula UDF não volátil**. `CRYPTORTD_HISTORY_VOLATILE` atualiza nos recálculos respeitando `historyRefreshSec`. Exemplo curto de macro VBA:
 
 ```vba
@@ -168,6 +169,8 @@ Sub AtualizarHistorico()
 End Sub
 ```
 
+- **Formatação na planilha de exemplo:** a coluna “Fórmula usada” das abas RTD é **texto estático** (`=RTD(...)`) para copiar, sem duplicar chamadas RTD ao vivo; campos de tempo (`TIME`/`CLOCK`/`NEXT_FUNDING_TIME`/`TRADE_TIME`) e `PRICE%` usam formatos de data/hora e percentual (os valores subjacentes são data/hora do Excel e fração, ex.: `0,025` = `2,5%`); a tabela UDF tem colunas largas e formatos legíveis (`TRADE_ID` inteiro, `TRADE_TIME` data/hora).
+- **Modo de Exibição Protegido:** ao abrir o arquivo baixado, o Excel pode manter o sample em Protected View (fórmulas não calculam e o XLL não carrega); clique em **Habilitar Edição**. A amostra mostra essa orientação e `fullCalcOnLoad=1` força o recálculo após habilitar.
 - **Logs:** a UDF não grava `Info` por chamada/recálculo; apenas `Debug` para buscas reais e `Warn`/`Error` throttled para falhas, sempre sanitizados. É thread-safe com RTD/timer e usa timeout/deadline de rede (o wait não é mais fixo de 20 s).
 
 ## Logs e diagnóstico (resumo)
@@ -190,7 +193,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1
 powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1 -Live
 ```
 
-O CI executa os testes offline no runner Windows após o build/verificação dos XLLs, gera `SHA256SUMS.txt` em ASCII/LF puro e o valida com `tests/Test-Sha256Sums.ps1` e `sha256sum -c` (Git Bash), e também roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada). Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1` e não fazem parte do CI obrigatório.
+O CI executa os testes offline no runner Windows após o build/verificação dos XLLs, valida a estrutura/visual do sample (`tests/Test-SampleStructure.py`), invariantes do instalador (`tests/Test-InstallerStatic.ps1`), gera `SHA256SUMS.txt` em ASCII/LF puro e o valida com `tests/Test-Sha256Sums.ps1` e `sha256sum -c` (Git Bash), e também roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada). Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1` e não fazem parte do CI obrigatório.
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
 
@@ -214,10 +217,10 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.2.2" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.3" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.2.2.exe`.
+Gera `installer\output\CryptoRtdSetup-1.2.3.exe`.
 
 ## CI/CD
 

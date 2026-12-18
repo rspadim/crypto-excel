@@ -370,7 +370,7 @@ namespace CryptoRtd.Tests
         {
             Console.WriteLine("=== futures depth5@500ms top-of-book + Raw message coalescing + version ===");
             var ver = typeof(CryptoFunctions).Assembly.GetName().Version;
-            Check("assembly version is 1.2.2.0", ver == new Version(1, 2, 2, 0), "version=" + ver);
+            Check("assembly version is 1.2.3.0", ver == new Version(1, 2, 3, 0), "version=" + ver);
 
             var mgr = new SubscriptionManager();
             var adapter = new BinanceFuturesAdapter(mgr);

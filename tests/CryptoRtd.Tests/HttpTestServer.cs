@@ -25,6 +25,7 @@ namespace CryptoRtd.Tests
         int _delayMs;
         int _statusCode = 200;
         volatile string _body = "{}";
+        volatile string _retryAfter = string.Empty;
 
         public readonly string BaseUrl;
 
@@ -33,6 +34,7 @@ namespace CryptoRtd.Tests
         public int DelayMs { get { return Volatile.Read(ref _delayMs); } set { Volatile.Write(ref _delayMs, value); } }
         public int StatusCode { get { return Volatile.Read(ref _statusCode); } set { Volatile.Write(ref _statusCode, value); } }
         public string Body { get { return _body; } set { _body = value ?? string.Empty; } }
+        public string RetryAfter { get { return _retryAfter; } set { _retryAfter = value ?? string.Empty; } }
 
         public HttpTestServer()
         {
@@ -89,6 +91,7 @@ namespace CryptoRtd.Tests
                 string headers = "HTTP/1.1 " + code + " " + reason + "\r\n" +
                     "Content-Type: application/json\r\n" +
                     "Content-Length: " + bodyBytes.Length + "\r\n" +
+                    (string.IsNullOrEmpty(RetryAfter) ? string.Empty : "Retry-After: " + RetryAfter + "\r\n") +
                     "Connection: close\r\n\r\n";
                 byte[] hb = Encoding.ASCII.GetBytes(headers);
                 try

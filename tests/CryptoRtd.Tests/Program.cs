@@ -71,6 +71,14 @@ namespace CryptoRtd.Tests
                     TestSpotAdapterReconnectAndTerminalErrors();
                     TestFuturesSilentStreamStaysPending();
                     TestSymbolValidationCacheTimeoutAndRetries();
+                    TestUdfBuildTableInvariantAndMalformed();
+                    TestUdfLimitNumericTypesAndHeaderOnly();
+                    TestUdfHttpLoopback();
+                    TestRtdLogSanitizationAndWriter();
+                    TestNLogExternalWrappersRelativeFallback();
+                    TestConfigEdgesAndThrottle();
+                    TestUdfCacheErrorAndRateLimitEdges();
+                    TestServerValidationEdges();
                     TestBaseSocketDisposeNonBlocking();
                     TestWebSocketConnectTimeoutAndPendingDisconnect();
                     TestWebSocketAndVendorDispose();

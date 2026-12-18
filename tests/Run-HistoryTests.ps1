@@ -15,6 +15,19 @@ Write-Host 'Checking repository text hygiene (no BOM/CRLF/NUL)...'
 & $hygiene
 if ($LASTEXITCODE -ne 0) { throw "repository hygiene check failed (exit $LASTEXITCODE)" }
 
+$installerStatic = Join-Path $PSScriptRoot 'Test-InstallerStatic.ps1'
+Write-Host 'Checking installer script static invariants...'
+& $installerStatic
+if ($LASTEXITCODE -ne 0) { throw "installer static check failed (exit $LASTEXITCODE)" }
+
+$sampleStructure = Join-Path $PSScriptRoot 'Test-SampleStructure.py'
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $python) { throw 'Python 3 is required for Test-SampleStructure.py' }
+Write-Host 'Checking sample workbook OOXML structure/visual invariants...'
+& $python.Source $sampleStructure
+if ($LASTEXITCODE -ne 0) { throw "sample structure check failed (exit $LASTEXITCODE)" }
+
 if (-not $SkipXllBuild) {
   Write-Host "Building XLL (Release)..."
   & dotnet build $xllProj -c Release --nologo

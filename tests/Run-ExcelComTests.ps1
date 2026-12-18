@@ -3,7 +3,8 @@ param(
   [string]$Scenario = 'all',
   [int]$HistoryRefreshSec = 2,
   [int]$IdleCpuSeconds = 5,
-  [string]$CpuMode = 'all'
+  [string]$CpuMode = 'all',
+  [switch]$IsolationSelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,8 @@ $allChecks = New-Object System.Collections.Generic.List[object]
 $allResults = [ordered]@{ baseDir = $baseDir; scenarios = [ordered]@{} }
 
 # ---- COM registry backup (register XLL touches HKCU/HKU crypto + CLSID) ----
+# Track which keys existed before so cleanup removes keys created on a clean
+# machine instead of leaving crypto/CLSID pointing at a temporary XLL.
 $comGuid = '{0C4B8374-4DDF-3328-BE1B-77A613C4464A}'
 $roots = @('HKCU\Software\Classes')
 try {
@@ -42,9 +45,21 @@ try {
     if ($sid -like '*_Classes') { $roots += "HKU\$sid" }
   }
 } catch {}
+function Test-RegKey([string]$path) {
+  try { & reg.exe query $path 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) } catch { return $false }
+}
+$trackedKeys = New-Object System.Collections.Generic.List[string]
+foreach ($root in $roots) {
+  foreach ($sub in @("$root\crypto", "$root\crypto\CLSID", "$root\CLSID\$comGuid", "$root\CLSID\$comGuid\InprocServer32")) {
+    if (-not $trackedKeys.Contains($sub)) { $trackedKeys.Add($sub) }
+  }
+}
+$keyExistedBefore = @{}
+foreach ($sub in $trackedKeys) { $keyExistedBefore[$sub] = Test-RegKey $sub }
 $backupFiles = @(); $bi = 0
 foreach ($root in $roots) {
   foreach ($sub in @("$root\crypto", "$root\CLSID\$comGuid")) {
+    if (-not $keyExistedBefore[$sub]) { continue }
     $bi++; $file = Join-Path $backupDir ("bk$bi.reg")
     & reg.exe export $sub $file /y 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $file)) { $backupFiles += $file }
@@ -60,6 +75,57 @@ try {
   }
 } catch {}
 $inprocBefore = @{}; foreach ($k in $inprocKeys) { $inprocBefore[$k] = Get-InprocPath $k }
+$statePath = Join-Path $baseDir 'registry-state.json'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+function Write-HarnessRegistryState([bool]$restored, [hashtable]$extra = @{}) {
+  $state = [ordered]@{
+    baseDir = $baseDir
+    isolationSelfTest = [bool]$IsolationSelfTest
+    keyExistedBefore = $keyExistedBefore
+    backupFiles = $backupFiles
+    inprocBefore = $inprocBefore
+    inprocCurrent = @{}
+    restored = $restored
+  }
+  foreach ($k in $inprocKeys) { $state.inprocCurrent[$k] = Get-InprocPath $k }
+  foreach ($ek in $extra.Keys) { $state[$ek] = $extra[$ek] }
+  [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 8), $utf8NoBom)
+}
+function Restore-ComRegistryState {
+  # Restore exported existing keys first, then remove keys that did not exist
+  # before this run (deepest first). User config/installation files are untouched.
+  foreach ($file in $backupFiles) { try { & reg.exe import $file 2>$null | Out-Null } catch {} }
+  $createdKeys = @($trackedKeys | Where-Object { -not $keyExistedBefore[$_] } | Sort-Object { $_.Length } -Descending)
+  foreach ($sub in $createdKeys) {
+    if (Test-RegKey $sub) {
+      try { & reg.exe delete $sub /f 2>$null | Out-Null } catch {}
+    }
+  }
+  foreach ($k in $inprocKeys) {
+    $p = $inprocBefore[$k]
+    if ($p -ne $null) { try { Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $p } catch {} }
+  }
+}
+Write-HarnessRegistryState $false
+
+if ($IsolationSelfTest) {
+  # No Excel: create a synthetic key that did not exist, run the same restore
+  # function and verify it is removed while existing COM keys are preserved.
+  $synth = 'HKCU\Software\Classes\CryptoRtdHarnessSelfTest-' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
+  $keyExistedBefore[$synth] = $false
+  $trackedKeys.Add($synth)
+  & reg.exe add $synth /ve /d 'harness-self-test' /f 2>$null | Out-Null
+  & reg.exe add "$synth\Child" /ve /d 'child' /f 2>$null | Out-Null
+  $created = Test-RegKey $synth
+  Restore-ComRegistryState
+  $gone = -not (Test-RegKey $synth)
+  Write-HarnessRegistryState $true @{ selfTestCreated = $created; selfTestRemoved = $gone }
+  $ok = $created -and $gone
+  Write-Host ("ISOLATION_SELF_TEST created={0} removed={1} key={2} state={3}" -f $created, $gone, $synth, $statePath)
+  Write-Host ("ISOLATION_SELF_TEST_SUMMARY PASS={0} FAIL={1}" -f $(if ($ok) { 1 } else { 0 }), $(if ($ok) { 0 } else { 1 }))
+  if (-not $ok) { exit 1 }
+  exit 0
+}
 
 function Add-Check([string]$scenario, [string]$name, [bool]$cond, [string]$detail = '') {
   $script:allChecks.Add([pscustomobject]@{ scenario = $scenario; name = $name; pass = $cond; detail = $detail })
@@ -146,6 +212,51 @@ function Get-Cell($ws, [string]$addr) {
   try {
     $rng = Invoke-ComRetry { $ws.Range($addr) }
     return (Invoke-ComRetry { $rng.Value2 })
+  } finally { Release-Com $rng }
+}
+
+function Get-CellFormat($ws, [string]$addr) {
+  $rng = $null
+  try {
+    $rng = Invoke-ComRetry { $ws.Range($addr) }
+    return (Invoke-ComRetry { $rng.NumberFormat })
+  } finally { Release-Com $rng }
+}
+
+function Get-CellText($ws, [string]$addr) {
+  $rng = $null
+  try {
+    $rng = Invoke-ComRetry { $ws.Range($addr) }
+    return (Invoke-ComRetry { $rng.Text })
+  } finally { Release-Com $rng }
+}
+
+function Get-RangeValues($ws, [string]$addr) {
+  $rng = $null
+  try {
+    $rng = Invoke-ComRetry { $ws.Range($addr) }
+    $v = Invoke-ComRetry { $rng.Value2 }
+    $out = New-Object System.Collections.Generic.List[object]
+    if ($v -is [System.Array]) {
+      if ($v.Rank -eq 2) {
+        $rows = $v.GetLength(0); $cols = $v.GetLength(1)
+        $r0 = $v.GetLowerBound(0); $c0 = $v.GetLowerBound(1)
+        for ($i = 0; $i -lt $rows; $i++) {
+          for ($j = 0; $j -lt $cols; $j++) { $out.Add($v.GetValue($i + $r0, $j + $c0)) }
+        }
+      } else {
+        foreach ($item in $v) { $out.Add($item) }
+      }
+    } else { $out.Add($v) }
+    return $out.ToArray()
+  } finally { Release-Com $rng }
+}
+
+function Get-ColumnWidth($ws, [string]$col) {
+  $rng = $null
+  try {
+    $rng = Invoke-ComRetry { $ws.Range("${col}1") }
+    return [double](Invoke-ComRetry { $rng.ColumnWidth })
   } finally { Release-Com $rng }
 }
 
@@ -389,8 +500,13 @@ function Run-AdversarialScenario {
       '=RTD("crypto",,"BINANCE","BTCUSDT","BID",0)',
       '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT","PRICE",2)',
       '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT",-1)',
-      '=RTD("crypto",,"COINBASE","ETH-USD","FOO")'
+      '=RTD("crypto",,"COINBASE","ETH-USD","FOO")',
+      '=RTD("crypto",,"COINBASE","BTC-USD","BID",1)',
+      '=RTD("crypto",,"CLOCK",1)',
+      '=CRYPTORTD_HISTORY("BTC/USDT",10)',
+      '=CRYPTORTD_HISTORY("BTCUSDT",0)'
     )) { Add-Invalid $f }
+    Add-Invalid ('=RTD("crypto",,"BINANCE","BTCUSDT","' + ('F' * 80) + '")')
     foreach ($bad in @('BTCUSDT','BTC_USD','BTC/USD')) {
       foreach ($fld in @('BID','FOO','TIME')) { Add-Invalid "=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")" }
     }
@@ -628,25 +744,99 @@ function Run-CpuScenario {
 
 function Run-SampleScenario {
   $env = New-ScenarioEnv 'sample' 10
-  $ctx = $null; $res = [ordered]@{}
+  $ctx = $null; $ws = $null; $wsU = $null; $res = [ordered]@{}
   $sample = Join-Path $repoRoot 'samples\CryptoRtd-Sample.xlsx'
   try {
     $ctx = Start-OwnExcel $env
     $ctx.Workbook = $ctx.Excel.Workbooks.Open($sample)
     $names = @(); foreach ($s in $ctx.Workbook.Worksheets) { $names += $s.Name }
     $ws = $ctx.Workbook.Worksheets.Item('Binance RTD')
-    $b7 = $null
-    for ($i = 0; $i -lt 32; $i++) { Start-Sleep -Milliseconds 250; $b7 = Get-Cell $ws 'B7'; if ($b7 -is [double]) { break } }
     $wsU = $ctx.Workbook.Worksheets.Item('Historico UDF')
-    $u = Get-Cell $wsU 'B10'
-    Add-Check 'sample' '4 real sheets + sample values' ($names.Count -eq 4 -and ($names -join '|') -eq 'Binance RTD|Coinbase RTD|Binance Futures RTD|Historico UDF' -and $b7 -is [double] -and $u -eq 'SYMBOL') ("sheets=$($names -join ',') B7=$b7 UDF=$u")
+    $b7 = $null; $u = $null; $j10 = $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt 15000) {
+      Start-Sleep -Milliseconds 250
+      $b7 = Get-Cell $ws 'B7'
+      $u = Get-Cell $wsU 'B10'
+      $j10 = Get-Cell $wsU 'J10'
+      if (($b7 -is [double] -or $b7 -is [decimal]) -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL') { break }
+    }
+    $sw.Stop()
+    Add-Check 'sample' '4 real sheets + sample values (dynamic UDF spill)' (
+      $names.Count -eq 4 -and ($names -join '|') -eq 'Binance RTD|Coinbase RTD|Binance Futures RTD|Historico UDF' -and
+      ($b7 -is [double] -or $b7 -is [decimal]) -and $b7 -gt 100 -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL'
+    ) ("sheets=$($names -join ',') B7=$b7 UDF=$u UDFJ=$j10 ms=$($sw.ElapsedMilliseconds)")
+
+    $wsC = $ctx.Workbook.Worksheets.Item('Coinbase RTD')
+    $wsF = $ctx.Workbook.Worksheets.Item('Binance Futures RTD')
+    $c7 = Get-Cell $ws 'C7'
+    $a5 = Get-Cell $ws 'A5'
+    $fmtPct = Get-CellFormat $ws 'B20'
+    $textPct = Get-CellText $ws 'B20'
+    $textClock = Get-CellText $ws 'B29'
+    $textCbTime = Get-CellText $wsC 'B20'
+    $textFutTime = Get-CellText $wsF 'B11'
+    $fmtUdfC = Get-CellFormat $wsU 'C11'
+    $fmtUdfF = Get-CellFormat $wsU 'F11'
+    $textUdfC = Get-CellText $wsU 'C11'
+    $textUdfF = Get-CellText $wsU 'F11'
+    $widthC = Get-ColumnWidth $wsU 'C'
+    $widthF = Get-ColumnWidth $wsU 'F'
+    $widthK = Get-ColumnWidth $wsU 'K'
+    $visualOk = ($c7 -is [string] -and $c7.StartsWith('=RTD("crypto"')) -and
+      ($a5 -is [string] -and $a5 -match 'Modo de Exibi' -and $a5 -match 'Habilitar Edi') -and
+      ($fmtPct -match '%') -and ($textPct -match '%') -and
+      ($textClock -match '[/:]') -and ($textCbTime -match '[/:]') -and ($textFutTime -match '[/:]') -and
+      ($fmtUdfC -eq '0' -or $fmtUdfC -eq 'General') -and ($fmtUdfF -match '[dmyah]') -and
+      ($textUdfC -notmatch 'E\+' -and $textUdfC -notmatch '###') -and
+      ($textUdfF -match '[/:]' -and $textUdfF -notmatch '###') -and
+      ($widthC -ge 12 -and $widthF -ge 18 -and $widthK -ge 12)
+    Add-Check 'sample' 'visual formats/literal formula text/protected-view note/readable widths' $visualOk (
+      "C7=$c7 A5ok=$($a5 -match 'Habilitar Edi') fmtPct=$fmtPct textPct=$textPct clock=$textClock cbTime=$textCbTime futTime=$textFutTime udfC=$textUdfC/$fmtUdfC udfF=$textUdfF/$fmtUdfF widths=$widthC/$widthF/$widthK")
+
+    # Dynamic array spill: change limit 1/5/10/20 and verify both tables resize exactly.
+    $limitsOk = $true; $limitDetail = ''
+    foreach ($lim in @(1, 5, 10, 20)) {
+      Invoke-ComRetry { $wsU.Range('B7').Value2 = $lim } | Out-Null
+      Invoke-ComRetry { $ctx.Excel.CalculateFullRebuild() } | Out-Null
+      $deadline = [DateTime]::UtcNow.AddSeconds(12)
+      $limitOk = $false; $lastDetail = ''
+      while ([DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $b10 = Get-Cell $wsU 'B10'
+        $bLast = Get-Cell $wsU ("B" + (10 + $lim))
+        $bNext = Get-Cell $wsU ("B" + (11 + $lim))
+        $j10v = Get-Cell $wsU 'J10'
+        $jLast = Get-Cell $wsU ("J" + (10 + $lim))
+        $jNext = Get-Cell $wsU ("J" + (11 + $lim))
+        $lastDetail = "B10=$b10 BLast=$bLast BNext=$bNext J10=$j10v JLast=$jLast JNext=$jNext"
+        if ($b10 -eq 'SYMBOL' -and $bLast -eq 'BTCUSDT' -and [string]::IsNullOrEmpty([string]$bNext) -and
+            $j10v -eq 'SYMBOL' -and $jLast -eq 'BTCUSDT' -and [string]::IsNullOrEmpty([string]$jNext)) {
+          $limitOk = $true; break
+        }
+      }
+      $valsB = Get-RangeValues $wsU ("B10:H" + (10 + $lim))
+      $valsJ = Get-RangeValues $wsU ("J10:P" + (10 + $lim))
+      $errB = @($valsB | Where-Object { ($_ -is [int] -and $_ -lt -2147483648) -or ($_ -is [string] -and ($_.StartsWith('ERROR') -or $_ -eq '<?>' -or $_ -eq '<!>' -or $_.StartsWith('#'))) }).Count
+      $errJ = @($valsJ | Where-Object { ($_ -is [int] -and $_ -lt -2147483648) -or ($_ -is [string] -and ($_.StartsWith('ERROR') -or $_ -eq '<?>' -or $_ -eq '<!>' -or $_.StartsWith('#'))) }).Count
+      $shapeOk = ($valsB.Count -eq ((1 + $lim) * 7)) -and ($valsJ.Count -eq ((1 + $lim) * 7))
+      if (-not $limitOk -or $errB -ne 0 -or $errJ -ne 0 -or -not $shapeOk) {
+        $limitsOk = $false
+        $limitDetail += "lim=$lim ok=$limitOk errB=$errB errJ=$errJ countB=$($valsB.Count) countJ=$($valsJ.Count) [$lastDetail]; "
+      }
+    }
+    Add-Check 'sample' 'dynamic UDF spill resizes exactly for limits 1/5/10/20 without errors' $limitsOk $limitDetail
+
     $stats = Get-LogStats $env.LogFile
-    Add-Check 'sample' 'sample log clean' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error)")
+    Add-Check 'sample' 'sample log clean' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error) lines=$($stats.Lines)")
     $res.sheets = $names; $res.b7 = $b7; $res.log = $stats
     Release-Com $ws; Release-Com $wsU; $ws = $null; $wsU = $null
     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     $res.close = Close-OwnExcel $ctx; $ctx = $null
-  } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }
+  } finally {
+    Release-Com $ws; Release-Com $wsU
+    if ($ctx) { Close-OwnExcel $ctx | Out-Null }
+  }
   return $res
 }
 
@@ -729,7 +919,86 @@ function Run-IlliquidScenario {
   return $res
 }
 
-$scenarios = if ($Scenario -eq 'all') { @('lazy','adversarial','fanout','udf','cpu','sample','multi') } else { @($Scenario) }
+function Wait-NumericCell($ws, [string]$addr, [int]$timeoutMs = 10000) {
+  $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+  $v = $null
+  while ([DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 200
+    $v = Get-Cell $ws $addr
+    if ($v -is [double] -or $v -is [decimal]) { return $v }
+    if ($v -is [int] -and $v -gt -2147483648) { return $v }
+  }
+  return $null
+}
+
+function Run-OpsScenario {
+  $env = New-ScenarioEnv 'ops' 10
+  $ctx = $null; $ws = $null; $ws2 = $null; $res = [ordered]@{}
+  try {
+    $ctx = Start-OwnExcel $env
+    $ws = Initialize-Sheet $ctx 'Ops'
+    Set-Formula2 $ws 'A2' '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
+    Set-Formula2 $ws 'A3' '=RTD("crypto",,"BINANCE","BTCUSDT","ASK")'
+    Set-Formula2 $ws 'A4' '=RTD("crypto",,"BINANCE","ETHUSDT","BID")'
+    Set-Formula2 $ws 'A5' '=RTD("crypto",,"COINBASE","BTC-USD","BID")'
+    $a2 = Wait-NumericCell $ws 'A2'; $a3 = Wait-NumericCell $ws 'A3'
+    $a4 = Wait-NumericCell $ws 'A4'; $a5 = Wait-NumericCell $ws 'A5'
+    Add-Check 'ops' 'initial spot/futures/coinbase cells numeric' (
+      $null -ne $a2 -and $null -ne $a3 -and $null -ne $a4 -and $null -ne $a5
+    ) ("A2=$a2 A3=$a3 A4=$a4 A5=$a5")
+
+    # Copy identical formula to B2; clearing A2 must keep B2 alive; clear both and restore A2.
+    Invoke-ComRetry { $ws.Range('B2').Formula = $ws.Range('A2').Formula } | Out-Null
+    $b2 = Wait-NumericCell $ws 'B2'
+    Invoke-ComRetry { $ws.Range('A2').ClearContents() } | Out-Null
+    Start-Sleep -Milliseconds 1200
+    $b2Still = Get-Cell $ws 'B2'
+    Invoke-ComRetry { $ws.Range('B2').ClearContents() } | Out-Null
+    Invoke-ComRetry { $ws.Range('A3').ClearContents() } | Out-Null
+    Start-Sleep -Milliseconds 800
+    Set-Formula2 $ws 'A2' '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
+    $a2Restored = Wait-NumericCell $ws 'A2'
+    Add-Check 'ops' 'copy formula/partial clear keeps value; full clear + readd recovers' (
+      $null -ne $b2 -and ($b2Still -is [double] -or $b2Still -is [decimal]) -and $null -ne $a2Restored
+    ) ("B2=$b2 B2AfterClearA2=$b2Still A2Restored=$a2Restored")
+
+    # Cut/move ETH formula A4 -> C4.
+    Invoke-ComRetry { $ws.Range('A4').Cut($ws.Range('C4')) } | Out-Null
+    $c4 = Wait-NumericCell $ws 'C4'
+    $a4After = Get-Cell $ws 'A4'
+    Add-Check 'ops' 'cut/move formula updates moved cell' (
+      $null -ne $c4 -and ($null -eq $a4After -or [string]::IsNullOrEmpty([string]$a4After))
+    ) ("C4=$c4 A4=[$a4After]")
+
+    # Clear Coinbase A5 then Undo restores formula/value.
+    Invoke-ComRetry { $ws.Range('A5').ClearContents() } | Out-Null
+    Start-Sleep -Milliseconds 500
+    try { Invoke-ComRetry { $ctx.Excel.Undo() } | Out-Null } catch {}
+    $a5Undo = Wait-NumericCell $ws 'A5' 8000
+    Add-Check 'ops' 'clear + Undo restores Coinbase formula value' ($null -ne $a5Undo) ("A5Undo=$a5Undo")
+
+    # In-place symbol edit + second worksheet formula.
+    Set-Formula2 $ws 'A2' '=RTD("crypto",,"BINANCE","SOLUSDT","BID")'
+    $sol = Wait-NumericCell $ws 'A2'
+    $ws2 = $ctx.Workbook.Worksheets.Add(); $ws2.Name = 'Ops2'
+    Set-Formula2 $ws2 'A2' '=RTD("crypto",,"BINANCE","BTCUSDT","BID")'
+    $ws2b = Wait-NumericCell $ws2 'A2'
+    $stats = Get-LogStats $env.LogFile
+    Add-Check 'ops' 'formula edit + second worksheet update; log has no ERROR' (
+      $null -ne $sol -and $null -ne $ws2b -and $stats.Error -eq 0
+    ) ("SOL=$sol ws2=$ws2b warn=$($stats.Warn) error=$($stats.Error) lines=$($stats.Lines)")
+    $res.log = $stats
+    Release-Com $ws2; Release-Com $ws
+    $ws2 = $null; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    $res.close = Close-OwnExcel $ctx; $ctx = $null
+  } finally {
+    Release-Com $ws; Release-Com $ws2
+    if ($ctx) { Close-OwnExcel $ctx | Out-Null }
+  }
+  return $res
+}
+
+$scenarios = if ($Scenario -eq 'all') { @('lazy','adversarial','fanout','udf','cpu','sample','multi','illiquid','ops') } else { @($Scenario) }
 try {
   foreach ($s in $scenarios) {
     Write-Host "=== Excel COM scenario: $s ==="
@@ -742,6 +1011,7 @@ try {
       'sample' { Run-SampleScenario }
       'multi' { Run-MultiScenario }
       'illiquid' { Run-IlliquidScenario }
+      'ops' { Run-OpsScenario }
       default { throw "unknown scenario: $s" }
     }
     $allResults.scenarios[$s] = $r
@@ -749,11 +1019,9 @@ try {
 } catch {
   Add-Check 'harness' 'unhandled harness exception' $false ($_.Exception.Message + " line=" + $_.InvocationInfo.ScriptLineNumber)
 } finally {
-  foreach ($k in $inprocKeys) {
-    $p = $inprocBefore[$k]
-    if ($p -ne $null) { try { Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $p } catch {} }
-  }
-  foreach ($file in $backupFiles) { try { & reg.exe import $file 2>$null | Out-Null } catch {} }
+  Restore-ComRegistryState
+  Write-HarnessRegistryState $true
+  $allResults.registryState = $statePath
   $allResults.inprocRestored = @{}; foreach ($k in $inprocKeys) { $allResults.inprocRestored[$k] = Get-InprocPath $k }
 }
 

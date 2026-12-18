@@ -237,12 +237,14 @@ namespace CryptoRtdXll
 
         private static string ShortError(string message)
         {
-            return "ERROR: " + RtdLog.SanitizeOneLine(message, 120);
+            return "ERROR: " + RtdLog.SanitizeOneLine(message, 113);
         }
 
         private static string UnsupportedFieldError(string field)
         {
-            return "ERROR: Unsupported field: " + RtdLog.SanitizeOneLine(field ?? string.Empty, 40);
+            if (string.IsNullOrWhiteSpace(field))
+                return "ERROR: Missing field";
+            return "ERROR: Unsupported field: " + RtdLog.SanitizeOneLine(field, 40);
         }
 
         private static string ErrorLogSignature(string error)

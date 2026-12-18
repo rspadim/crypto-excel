@@ -2,16 +2,16 @@
 
 **Baixe, instale e abra a planilha pronta. Sem programar, sem cadastro e sem conta em exchange.**
 
-[Baixar instalador para Windows](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdSetup-1.2.2.exe){ .md-button .md-button--primary }
-[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtd-Sample.xlsx){ .md-button }
+[Baixar instalador para Windows](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdSetup-1.2.3.exe){ .md-button .md-button--primary }
+[Baixar planilha de exemplo](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtd-Sample.xlsx){ .md-button }
 
-**Versão 1.2.2** · Excel 64 ou 32 bits · Não precisa de administrador
+**Versão 1.2.3** · Excel 64 ou 32 bits · Não precisa de administrador
 
 ---
 
 ## Como começar em 3 passos
 
-1. **Baixe o instalador** e abra o arquivo `CryptoRtdSetup-1.2.2.exe`.
+1. **Baixe o instalador** e abra o arquivo `CryptoRtdSetup-1.2.3.exe`.
 2. **Siga o assistente até o final.** O instalador confere o .NET Framework 4.8, reconhece sozinho se o seu Excel é 64 ou 32 bits, instala em `%LOCALAPPDATA%\CryptoRtd` (pasta privada do usuário) e deixa o CryptoRtd pronto para carregar.
 3. **Abra a planilha de exemplo** (marque a opção no final do instalador ou abra `CryptoRtd-Sample.xlsx`). As cotações aparecem e passam a se atualizar sozinhas nas abas **`Binance RTD`**, **`Coinbase RTD`** e **`Binance Futures RTD`**, e a aba **`Historico UDF`** traz exemplos das UDFs de histórico em tabela.
 
@@ -38,7 +38,7 @@ Não. A planilha de exemplo já vem pronta. Se quiser criar suas próprias fórm
 
 1. Feche e abra o Excel novamente.
 2. Confira em **Arquivo → Opções → Suplementos → Gerenciar: Suplementos do Excel → Ir...** se o `CryptoRtdXll64-packed.xll` (ou `CryptoRtdXll-packed.xll` no Excel 32 bits) está marcado.
-3. Se a planilha abriu em **Modo de Exibição Protegido**, clique em **Habilitar Edição**.
+3. Se a planilha abriu em **Modo de Exibição Protegido**, clique em **Habilitar Edição** — a amostra traz essa orientação visível e `fullCalcOnLoad=1` para recarregar/recalcular o XLL e as UDFs.
 4. Confira se o símbolo está no formato da exchange (`BTCUSDT`, `BTC-USD`, `BTCUSD_PERP`) e se o campo/intervalo existem. Símbolos inexistentes, campos inválidos ou argumentos extras retornam `ERROR: ...` em vez de abrir conexões.
 5. Se o problema continuar, feche o Excel e envie o arquivo de log (veja abaixo).
 
@@ -68,18 +68,18 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     ### Downloads
 
-    | Arquivo | Versão 1.2.2 | Sempre a última versão |
+    | Arquivo | Versão 1.2.3 | Sempre a última versão |
     | --- | --- | --- |
-    | Instalador (detecta Excel 64/32 bits) | [`CryptoRtdSetup-1.2.2.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdSetup-1.2.2.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
-    | XLL para Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
-    | XLL para Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
-    | Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
-    | Checksums | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/SHA256SUMS.txt) | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.txt) |
+    | Instalador (detecta Excel 64/32 bits) | [`CryptoRtdSetup-1.2.3.exe`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdSetup-1.2.3.exe) | [`CryptoRtdSetup.exe`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe) |
+    | XLL para Excel 64 bits | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdXll64-packed.xll) | [`CryptoRtdXll64-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll) |
+    | XLL para Excel 32 bits | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdXll-packed.xll) | [`CryptoRtdXll-packed.xll`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll) |
+    | Planilha de exemplo | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtd-Sample.xlsx) | [`CryptoRtd-Sample.xlsx`](https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx) |
+    | Checksums | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/SHA256SUMS.txt) | [`SHA256SUMS.txt`](https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.txt) |
 
     Instalação silenciosa (pasta padrão `%LOCALAPPDATA%\CryptoRtd`):
 
     ```powershell
-    CryptoRtdSetup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES
+    CryptoRtdSetup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES
     ```
 
     Para outro diretório privado do usuário: `/DIR="%LOCALAPPDATA%\CryptoRtdDev"`. Atualizações de v1.1.x em `C:\CryptoRtd` migram para `%LOCALAPPDATA%\CryptoRtd` e limpam os arquivos conhecidos da pasta legada; no destino, o `[InstallDelete]` remove DLLs/PDBs/XML gerenciados soltos e artefatos `.xll`/`.dna` de desenvolvimento antigos, preservando os `*-packed.xll`, `config.json`, logs, sample e arquivos desconhecidos.
@@ -87,7 +87,7 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
     Para conferir a integridade:
 
     ```powershell
-    Get-FileHash .\CryptoRtdSetup-1.2.2.exe -Algorithm SHA256
+    Get-FileHash .\CryptoRtdSetup-1.2.3.exe -Algorithm SHA256
     ```
 
     `SHA256SUMS.txt` usa ASCII com LF puro (sem CRLF/BOM); em Linux/WSL/Git Bash rode `sha256sum -c SHA256SUMS.txt` no diretório dos artefatos.
@@ -154,8 +154,8 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     ### Versão, código, testes e licenças
 
-    **Confiabilidade (v1.2.2):** reconexão spot com backoff/limite e `ERROR: subscribe failed` em vez de célula congelada (inclusive fechamento durante `Connect()`); validação de símbolos com retry e streams válidos ilíquidos permanecem `<?>` até o primeiro dado, sem falso `ERROR`; cache de validação LRU/limpo no shutdown; checksums em LF puro.
+    **Confiabilidade (v1.2.3):** reconexão spot com backoff/limite e `ERROR: subscribe failed` em vez de célula congelada (inclusive fechamento durante `Connect()`); validação de símbolos com retry e streams válidos ilíquidos permanecem `<?>` até o primeiro dado, sem falso `ERROR`; cache de validação LRU/limpo no shutdown; checksums em LF puro. A planilha de exemplo traz “Fórmula usada” em texto (sem RTD duplicado), UDFs dinâmicas (limite 1..500) e formatos visuais legíveis para datas, percentuais e IDs.
 
-    Versão atual: [v1.2.2](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.2) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
+    Versão atual: [v1.2.3](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.3) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
 
     Licença MIT. Créditos: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux), forks `mdvx/Binance.Net` e `mdvx/CryptoExchange.Net`, [Excel-DNA](https://excel-dna.net/), [NLog](https://nlog-project.org/), [Newtonsoft.Json](https://www.newtonsoft.com/json), [WebSocket4Net](https://github.com/kerryjiang/WebSocket4Net) e [SuperSocket.ClientEngine](https://github.com/kerryjiang/SuperSocket.ClientEngine). Textos completos em [`THIRD-PARTY-NOTICES.md`](https://github.com/rspadim/crypto-excel/blob/main/THIRD-PARTY-NOTICES.md).

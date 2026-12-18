@@ -239,7 +239,15 @@ namespace CryptoRtdXll
             var result = new CryptoConfig();
             string path = ResolveConfigPath();
             result.ConfigPath = path;
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            if (string.IsNullOrEmpty(path))
+                return result;
+            if (Directory.Exists(path))
+            {
+                result.Warnings.Add("Invalid config.json '" + RtdLog.SanitizeOneLine(path, 240) +
+                    "': path is a directory; using defaults");
+                return result;
+            }
+            if (!File.Exists(path))
                 return result;
             result.ConfigFileFound = true;
 

@@ -20,13 +20,13 @@ O XLL é autocontido: todas as DLLs gerenciadas (Binance.Net, CryptoExchange.Net
 ## Modo silencioso
 
 ```powershell
-CryptoRtdSetup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 A pasta padrão é `%LOCALAPPDATA%\CryptoRtd`; para outro diretório privado do usuário use, por exemplo, `/DIR="%LOCALAPPDATA%\CryptoRtdDev"`. Para não registrar o auto-load:
 
 ```powershell
-CryptoRtdSetup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
+CryptoRtdSetup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=""
 ```
 
 ## Desinstalação
@@ -36,9 +36,9 @@ O desinstalador remove o add-in do auto-load do Excel (comparando o nome exato d
 ## Build
 
 ```powershell
-iscc "/DAppVersion=1.2.2" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.3" "installer\CryptoRtd.iss"
 ```
 
-Saída: `installer\output\CryptoRtdSetup-1.2.2.exe`. O `ProductVersion`/`FileVersion` do executável refletem a versão informada em `/DAppVersion` (`VersionInfoVersion`, `VersionInfoCompany`, `VersionInfoDescription`, `VersionInfoOriginalFileName` etc.). Teste isolado de upgrade/`[InstallDelete]`: `powershell -File tests\Test-InstallerUpgrade.ps1`.
+Saída: `installer\output\CryptoRtdSetup-1.2.3.exe`. O `ProductVersion`/`FileVersion` do executável refletem a versão informada em `/DAppVersion` (`VersionInfoVersion`, `VersionInfoCompany`, `VersionInfoDescription`, `VersionInfoOriginalFileName` etc.). Teste isolado de upgrade/`[InstallDelete]`: `powershell -File tests\Test-InstallerUpgrade.ps1`.
 
 No CI, `CryptoRtdSetup.exe` (cópia sem versão) também é publicado na release para o link estável `releases/latest/download/CryptoRtdSetup.exe`, junto com `SHA256SUMS.txt`, `config.example.json` e `THIRD-PARTY-NOTICES.md`.
