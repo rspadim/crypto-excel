@@ -43,7 +43,7 @@ Atualizações de versões antigas (v1.1.x instaladas em `C:\CryptoRtd`) passam 
 
 O instalador/desinstalador grava logs em `%TEMP%\Setup Log*.txt` e `%TEMP%\Uninstall Log*.txt` (`SetupLogging=yes`/`UninstallLogging=yes`); também é possível usar `/LOG="%TEMP%\CryptoRtdSetup.log"`.
 
-Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho **CryptoRtd** (comentário “Uninstall CryptoRtd”) na pasta `CryptoRtd` do Menu Iniciar. O desinstalador remove o auto-load, o ProgId `crypto` (somente quando aponta para os CLSIDs do CryptoRtd) e os CLSIDs em `HKCU`/`HKCU64`, em `HKEY_USERS\<SID>_Classes` e em `HKLM\Software\Classes` (quando acessível), sem tocar em NATSExcel/RedisExcel/CcxtExcel.
+Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, ou o atalho **Desinstalar CryptoRtd** na pasta `CryptoRtd` do Menu Iniciar. O desinstalador remove o auto-load, o ProgId `crypto` (somente quando aponta para os CLSIDs do CryptoRtd) e os CLSIDs em `HKCU`/`HKCU64`, em `HKEY_USERS\<SID>_Classes` e em `HKLM\Software\Classes` (quando acessível), sem tocar em NATSExcel/RedisExcel/CcxtExcel.
 
 Para verificar o download:
 
@@ -183,7 +183,7 @@ End Sub
 
 ## Testes
 
-Testes persistentes ficam em [`tests/`](tests/README.md):
+Testes persistentes ficam em [`tests/`](tests/README.md). Requisitos para o script de testes: .NET SDK (restore/build; CI usa 8.0.404), PowerShell e **Python 3** no PATH (`python` ou `py -3`; usado apenas por `Test-SampleStructure.py`, que usa só a biblioteca padrão — não precisa de `openpyxl`). Se o Python 3 não estiver disponível, `Run-HistoryTests.ps1` encerra com mensagem explícita; o console `CryptoRtd.Tests.exe --offline` continua executável sem Python:
 
 ```powershell
 # Offline determinísticos (config.json, UDFs, cultura, futuros, Coinbase, validação, shutdown, vendor)

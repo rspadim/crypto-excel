@@ -58,7 +58,7 @@ Não. O CryptoRtd é gratuito e de código aberto (licença MIT), exibe dados p�
 
 ### Como desinstalar?
 
-Em **Configurações → Aplicativos → Aplicativos instalados**, procure **CryptoRtd** e clique em **Desinstalar** (ou use o atalho **CryptoRtd** no Menu Iniciar). O Excel deve estar fechado.
+Em **Configurações → Aplicativos → Aplicativos instalados**, procure **CryptoRtd** e clique em **Desinstalar** (ou use o atalho **Desinstalar CryptoRtd** no Menu Iniciar). O Excel deve estar fechado.
 
 ---
 
@@ -156,6 +156,6 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     **Confiabilidade (v1.2.3):** reconexão spot com backoff/limite e `ERROR: subscribe failed` em vez de célula congelada (inclusive fechamento durante `Connect()`); validação de símbolos com retry e streams válidos ilíquidos permanecem `<?>` até o primeiro dado, sem falso `ERROR`; cache de validação LRU/limpo no shutdown; checksums em LF puro. A planilha de exemplo traz “Fórmula usada” em texto (sem RTD duplicado), UDFs dinâmicas (limite 1..500) e formatos visuais legíveis para datas, percentuais e IDs.
 
-    Versão atual: [v1.2.3](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.3) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
+    Versão atual: [v1.2.3](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.3) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`; requer PowerShell, .NET SDK e Python 3 no PATH para o teste estrutural do sample — somente stdlib, sem `openpyxl`).
 
     Licença MIT. Créditos: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux), forks `mdvx/Binance.Net` e `mdvx/CryptoExchange.Net`, [Excel-DNA](https://excel-dna.net/), [NLog](https://nlog-project.org/), [Newtonsoft.Json](https://www.newtonsoft.com/json), [WebSocket4Net](https://github.com/kerryjiang/WebSocket4Net) e [SuperSocket.ClientEngine](https://github.com/kerryjiang/SuperSocket.ClientEngine). Textos completos em [`THIRD-PARTY-NOTICES.md`](https://github.com/rspadim/crypto-excel/blob/main/THIRD-PARTY-NOTICES.md).

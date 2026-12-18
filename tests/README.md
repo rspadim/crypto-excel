@@ -8,6 +8,12 @@ Testes persistentes em .NET Framework 4.8, determinísticos/offline por padrão,
 - regressões principais: cultura Coinbase/decimal em pt-BR, futuros (`@bookTicker` legado + top-of-book `depth5@500ms`, `SETTLE_PRICE=P`, campos ausentes/inválidos, depth/candle, frames de erro/close/desconhecido → `ERROR: subscribe failed`, coalescência de rajadas no `RawWebSocketClient`), payloads parciais spot e `BINANCE_24H`, validação de servidor/aliases/símbolos Unicode, reutilização de `TopicId`, deduplicação spot (F1), símbolo inexistente spot/futuros, histórico RTD escalar, `DRIFT` periódico/erro não permanente (servidor HTTP local), `RtdLog.AutoClose`/Shutdown+reinit, `BaseSocket.Dispose` não bloqueante com `Connect` em voo, WebSocket start/restart/disconnect/close remoto/timeout de conexão, vendor `Dispose` sem reconexão, reconexão spot com backoff/limite/falha terminal/shutdown/C-01 (fake + servidor WebSocket local, inclusive close durante Connect), stream silencioso válido spot/futuros permanece `<?>` sem falso ERROR, frames de erro/deserialização, `SymbolValidation` timeout/retry/cache LRU/clear, UDF BuildTable invariante/malformado/limites fracionários/HTTP loopback(status/Retry-After/timeout), NLog wrappers/relativos/fallback/aliases/writer/throttle, config edges/locked/diretório, sample estrutural/visual e instalador estático, Coinbase lazy/idle-disconnect+reconnect repetido e corrida determinística de subscribe durante o disconnect ocioso (WebSocket local RFC6455 em loopback, sem rede externa);
 - carga/limites: `CLOCK` isolado (~1 Hz, throttle/stop/args), `SymbolValidation` assíncrono com single-flight/cache/TTL/12 conexões HTTP locais simultâneas, cache UDF compacto com TTL/LRU/limite de bytes, limite global de concorrência/fila e backpressure `#N/A`, orçamento de bloqueio por lote de chaves distintas, limpeza do cache em `RtdLog.Shutdown`/`ServerTerminate`, limite de 64 streams spot/futuros, circuit breaker de conexão, shutdown spot com conexão pendente limitado, rotação NLog externa (arquivo atual + archives), top-of-book `depth5@500ms` + coalescência de rajadas, logs de `First value` ignorando `ERROR:` e timeouts/fechamento limitado de WebSocket com conexão pendente.
 
+## Requisitos
+
+- **PowerShell** (5.1+/pwsh) e **.NET SDK** com os projetos restauráveis em `--locked-mode` (o CI usa 8.0.404; o build local pode usar outro SDK compatível com `net48`).
+- **Python 3** no PATH (`python` ou `py -3`) para `Test-SampleStructure.py` — o script usa apenas a biblioteca padrão (`zipfile`/`xml.etree`), **não requer `openpyxl`**. `Run-HistoryTests.ps1` testa `python --version`/`py -3 --version` e falha com mensagem explícita se não houver Python 3; para rodar só o console C# sem Python use `tests/CryptoRtd.Tests/bin/Release/net48/CryptoRtd.Tests.exe --offline`.
+- **Inno Setup 6** apenas para `Test-InstallerUpgrade.ps1`/gerar instalador; **Excel** apenas para o harness COM opcional `Run-ExcelComTests.ps1`.
+
 ## Como rodar
 
 ```powershell
@@ -24,7 +30,7 @@ Testes ao vivo de Excel COM são executados separadamente e não fazem parte do 
 
 ## Estrutura
 
-- `tests/Run-HistoryTests.ps1` — orquestrador de build + execução.
+- `tests/Run-HistoryTests.ps1` — orquestrador de build + execução (higiene, instalador estático, sample estrutural via Python 3 e console C#).
 - `tests/Test-InstallerUpgrade.ps1` — Teste isolado de upgrade/`[InstallDelete]` (Inno Setup).
 - `tests/Test-RepoHygiene.ps1` — Verificacao de higiene do repositorio (arquivos de texto rastreados sem BOM UTF-8, somente LF, sem NUL/controles); chamada por `Run-HistoryTests.ps1` e pelo CI. `.gitattributes` fixa `eol=lf` para texto e marca binarios (`*.xlsx`, `*.snk`).
 - `tests/Test-Sha256Sums.ps1` — Valida `SHA256SUMS.txt` (ASCII sem BOM, LF puro sem CR, hashes via `Get-FileHash` e `sha256sum -c` quando disponível), chamado no CI após o staging dos artefatos e também útil localmente (`-Directory dist`).

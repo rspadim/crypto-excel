@@ -260,6 +260,24 @@ function Get-ColumnWidth($ws, [string]$col) {
   } finally { Release-Com $rng }
 }
 
+function Get-WorksheetNames($ctx) {
+  $names = New-Object 'System.Collections.Generic.List[string]'
+  $count = [int](Invoke-ComRetry { $ctx.Workbook.Worksheets.Count })
+  for ($i = 1; $i -le $count; $i++) {
+    $idx = $i; $shr = $null
+    try {
+      $shr = Invoke-ComRetry { $ctx.Workbook.Worksheets.Item($idx) }
+      $nm = [string](Invoke-ComRetry { $shr.Name })
+      $names.Add($nm)
+    } finally { Release-Com $shr }
+  }
+  return $names.ToArray()
+}
+
+function Get-WorksheetByName($ctx, [string]$name) {
+  return (Invoke-ComRetry { $ctx.Workbook.Worksheets.Item($name) })
+}
+
 function Set-Formula2($ws, [string]$addr, [string]$formula) {
   $rng = $null
   try {
@@ -744,14 +762,14 @@ function Run-CpuScenario {
 
 function Run-SampleScenario {
   $env = New-ScenarioEnv 'sample' 10
-  $ctx = $null; $ws = $null; $wsU = $null; $res = [ordered]@{}
+  $ctx = $null; $ws = $null; $wsU = $null; $wsC = $null; $wsF = $null; $res = [ordered]@{}
   $sample = Join-Path $repoRoot 'samples\CryptoRtd-Sample.xlsx'
   try {
     $ctx = Start-OwnExcel $env
-    $ctx.Workbook = $ctx.Excel.Workbooks.Open($sample)
-    $names = @(); foreach ($s in $ctx.Workbook.Worksheets) { $names += $s.Name }
-    $ws = $ctx.Workbook.Worksheets.Item('Binance RTD')
-    $wsU = $ctx.Workbook.Worksheets.Item('Historico UDF')
+    $ctx.Workbook = Invoke-ComRetry { $ctx.Excel.Workbooks.Open($sample) }
+    $names = @(Get-WorksheetNames $ctx)
+    $ws = Get-WorksheetByName $ctx 'Binance RTD'
+    $wsU = Get-WorksheetByName $ctx 'Historico UDF'
     $b7 = $null; $u = $null; $j10 = $null
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt 15000) {
@@ -767,8 +785,8 @@ function Run-SampleScenario {
       ($b7 -is [double] -or $b7 -is [decimal]) -and $b7 -gt 100 -and $u -eq 'SYMBOL' -and $j10 -eq 'SYMBOL'
     ) ("sheets=$($names -join ',') B7=$b7 UDF=$u UDFJ=$j10 ms=$($sw.ElapsedMilliseconds)")
 
-    $wsC = $ctx.Workbook.Worksheets.Item('Coinbase RTD')
-    $wsF = $ctx.Workbook.Worksheets.Item('Binance Futures RTD')
+    $wsC = Get-WorksheetByName $ctx 'Coinbase RTD'
+    $wsF = Get-WorksheetByName $ctx 'Binance Futures RTD'
     $c7 = Get-Cell $ws 'C7'
     $a5 = Get-Cell $ws 'A5'
     $fmtPct = Get-CellFormat $ws 'B20'
@@ -830,11 +848,15 @@ function Run-SampleScenario {
     $stats = Get-LogStats $env.LogFile
     Add-Check 'sample' 'sample log clean' ($stats.Error -eq 0) ("warn=$($stats.Warn) error=$($stats.Error) lines=$($stats.Lines)")
     $res.sheets = $names; $res.b7 = $b7; $res.log = $stats
-    Release-Com $ws; Release-Com $wsU; $ws = $null; $wsU = $null
-    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    Release-Com $ws; Release-Com $wsU; Release-Com $wsC; Release-Com $wsF
+    $ws = $null; $wsU = $null; $wsC = $null; $wsF = $null
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     $res.close = Close-OwnExcel $ctx; $ctx = $null
+    Add-Check 'sample' 'close clean without Killed (all worksheet RCWs released)' (
+      -not $res.close.Killed -and $res.close.CloseMs -lt 8000
+    ) ("closeMs=$($res.close.CloseMs) killed=$($res.close.Killed) phases=$($res.close.Phases | ConvertTo-Json -Compress)")
   } finally {
-    Release-Com $ws; Release-Com $wsU
+    Release-Com $ws; Release-Com $wsU; Release-Com $wsC; Release-Com $wsF
     if ($ctx) { Close-OwnExcel $ctx | Out-Null }
   }
   return $res

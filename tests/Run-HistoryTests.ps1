@@ -21,11 +21,24 @@ Write-Host 'Checking installer script static invariants...'
 if ($LASTEXITCODE -ne 0) { throw "installer static check failed (exit $LASTEXITCODE)" }
 
 $sampleStructure = Join-Path $PSScriptRoot 'Test-SampleStructure.py'
-$python = Get-Command python -ErrorAction SilentlyContinue
-if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
-if (-not $python) { throw 'Python 3 is required for Test-SampleStructure.py' }
-Write-Host 'Checking sample workbook OOXML structure/visual invariants...'
-& $python.Source $sampleStructure
+$pythonExe = $null; $pythonPrefix = @()
+foreach ($cand in @('python', 'py')) {
+  $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+  if (-not $cmd) { continue }
+  $candArgs = @()
+  if ($cand -eq 'py') { $candArgs = @('-3') }
+  try {
+    $verText = (& $cmd.Source @candArgs --version 2>&1 | Out-String).Trim()
+    if ($verText -match 'Python 3\.') {
+      $pythonExe = $cmd.Source; $pythonPrefix = $candArgs; break
+    }
+  } catch {}
+}
+if (-not $pythonExe) {
+  throw 'Python 3 is required for Test-SampleStructure.py (stdlib only; openpyxl is NOT required). Install Python 3.x and ensure "python" or "py -3" is on PATH. To run only the C# console tests without Python: tests\CryptoRtd.Tests\bin\Release\net48\CryptoRtd.Tests.exe --offline'
+}
+Write-Host "Checking sample workbook OOXML structure/visual invariants (Python: $pythonExe $($pythonPrefix -join ' '))..."
+& $pythonExe @pythonPrefix $sampleStructure
 if ($LASTEXITCODE -ne 0) { throw "sample structure check failed (exit $LASTEXITCODE)" }
 
 if (-not $SkipXllBuild) {
