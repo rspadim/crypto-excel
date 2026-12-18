@@ -154,7 +154,7 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
 
     ### Versão, código, testes e licenças
 
-    **Confiabilidade (v1.2.2):** reconexão spot com backoff/limite e `ERROR: subscribe failed` em vez de célula congelada; validação de símbolos com retry e watchdog de primeiro valor; cache de validação LRU/limpo no shutdown; checksums em LF puro.
+    **Confiabilidade (v1.2.2):** reconexão spot com backoff/limite e `ERROR: subscribe failed` em vez de célula congelada (inclusive fechamento durante `Connect()`); validação de símbolos com retry e streams válidos ilíquidos permanecem `<?>` até o primeiro dado, sem falso `ERROR`; cache de validação LRU/limpo no shutdown; checksums em LF puro.
 
     Versão atual: [v1.2.2](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.2) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`).
 
