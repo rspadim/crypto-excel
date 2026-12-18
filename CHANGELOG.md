@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.2.2
+
+Correções dos achados da auditoria independente "olhos frescos" da v1.2.1 (1 Alto, 1 Médio e Baixos); versão incrementada apenas no patch (`1.2.1` → `1.2.2`).
+
+- **Reconexão spot (Alto):** `BinanceSocketClient` agora repete a reconexão em loop com backoff linear limitado (`MaxReconnectAttempts` default 5, intervalo base configurável e teto de 30 s), recriando um socket limpo via `SocketFactory` e reanexando o handler de mensagens; ao esgotar as tentativas remove o stream órfão de `sockets`, marca `TryReconnect=false`, emite `BinanceStreamException` + `Closed`, publica `ERROR: subscribe failed` nas células e descarta o socket. `Dispose`/`UnsubscribeAllStreams`/`UnsubscribeFromStream` cancelam o loop e impedem reconexão pós-stop (preservando C-01). O adaptador spot assina `Closed`/`Error` terminais, relata erros transitórios throttled e frames de erro/deserialização do vendor viram falha do stream; watchdog de primeiro valor (8 s) cobre stream aceito sem dados. Testes offline com fake (recupera após falhas e volta a publicar; falhas repetidas não geram loop/órfão; shutdown sem retry) e servidor WebSocket local (queda + reconexão com nova conexão/mensagens).
+- **Validação de símbolos (Médio):** timeout/rate-limit (`null`) não autoriza mais abrir WebSocket; adaptadores spot/futuros repetem a validação com backoff (3 tentativas por padrão, `bypass` de cache desconhecido) e, se continuar indisponível, retornam `ERROR: subscribe failed` curto sem abrir stream. O cache `SymbolValidation` ganhou limite/LRU (256 entradas), poda de expirados, TTL de definitivo 10 min/desconhecido 15 s, `ReadAsStringAsync(cts.Token)` e `ClearCache()` em `ServerTerminate`/`RtdLog.Shutdown`; watchdog de primeiro valor também cobre spot/futuros (8 s). Testes adversariais com `NOSUCH*`, timeouts simulados, HTTP lento, cache/LRU/limpeza/shutdown e múltiplas execuções do harness.
+- **UDF/HTTP:** `FetchOnce` descarta `WebException.Response` (`using`) em erros/rate-limit; resposta de sucesso já usava `using`.
+- **SHA256SUMS/CI:** `SHA256SUMS.txt` gerado em ASCII com LF puro (sem CRLF/BOM), validado no CI com `sha256sum -c` (Git Bash/Linux/WSL) e script `tests/Test-Sha256Sums.ps1` (formato, ausência de CR/BOM, hashes).
+- **Harness adversarial:** listas separadas de células válidas/inválidas (sem duplicatas); válidas só precisam resolver com valor válido, inválidas precisam ser `ERROR` curto ou rejeição do Excel, sem contar valores válidos como erro; espera maior para timeouts de validação e execução repetida determinística. Harness COM também valida close/quit COM com retry de `0x800AC472`.
+- **Versão/testes:** csproj/instalador/README/docs/site/notices/UserAgent em **1.2.2** (patch-only); testes persistentes ampliados (**230 offline / 232 live**) cobrindo reconexão vendor/adaptador (fake + WebSocket local), watchdog spot/futuros, frames de erro/deserialização, validação com timeout/retry/cache LRU/TTL/clear no shutdown, SHA256SUMS LF (`tests/Test-Sha256Sums.ps1`); sample inalterado (4 abas/113 fórmulas/General).
+
 ## v1.2.1
 
 Correções dos achados baixos da verificação final (rodada 4) e da avaliação independente de carga/estresse; versão incrementada apenas no patch (`1.2.0` → `1.2.1`).

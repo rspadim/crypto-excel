@@ -12,9 +12,9 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-**Versão atual:** [v1.2.1](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.1)
+**Versão atual:** [v1.2.2](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.2)
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.1](https://github.com/rspadim/crypto-excel/releases/download/v1.2.1/CryptoRtdSetup-1.2.1.exe))
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.2](https://github.com/rspadim/crypto-excel/releases/download/v1.2.2/CryptoRtdSetup-1.2.2.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
@@ -34,7 +34,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador veri
 Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`):
 
 ```powershell
-CryptoRtdSetup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 Para instalar em outro diretório privado do usuário, por exemplo: `... /DIR="%LOCALAPPDATA%\CryptoRtdDev"`.
@@ -48,8 +48,14 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 Para verificar o download:
 
 ```powershell
-Get-FileHash .\CryptoRtdSetup-1.2.1.exe -Algorithm SHA256
+Get-FileHash .\CryptoRtdSetup-1.2.2.exe -Algorithm SHA256
 # compare com a linha correspondente de SHA256SUMS.txt
+```
+
+`SHA256SUMS.txt` é gerado em ASCII com **LF puro** (sem CRLF/BOM); em Linux/WSL/Git Bash, no diretório dos artefatos:
+
+```bash
+sha256sum -c SHA256SUMS.txt
 ```
 
 ### Manual (XLL avulso)
@@ -132,10 +138,11 @@ Observações:
 - `COINBASE` usa o feed público `wss://ws-feed.exchange.coinbase.com` (`GDAX` é aceito como alias legado). Erros do servidor são casados por `product_id` exato (sem invalidar produtos parecidos) e erros genéricos de subscribe são sinalizados.
 - Futuros: `BINANCE_FUTURES*` usa USDⓈ-M (`fstream.binance.com`); `BINANCE_FUTURES_COIN*` cobre COIN-M (`dstream.binance.com`). Os aliases `BINANCE_FUTURES_USDM*` e `BINANCE_FUTURES_COINM*` valem para a origem base e também para os sufixos `_DEPTH`, `_CANDLE` e `_TRADE` (ex.: `BINANCE_FUTURES_USDM_DEPTH` → `BINANCE_FUTURES_DEPTH`).
 - Símbolos são normalizados com `Trim()` + maiúsculas. Binance aceita letras/números Unicode (`\p{L}\p{N}`) com no máximo um `_` interno (ex.: `BTCUSDT`, `BTCUSD_PERP`, `币安人生USDT`), rejeitando `/`, espaço, `.`, `-`, `#`, `?`, controles e >30 chars; Coinbase exige `BASE-QUOTE` (`[A-Z0-9]{1,15}-[A-Z0-9]{1,15}`, ex. `BTC-USD`). Sintaxe CCXT (`BTC/USDT`) não é suportada e retorna `ERROR`.
-- Símbolos sintaticamente válidos mas inexistentes são detectados por uma verificação assíncrona leve (`ticker/price` da Binance via `HttpClient`, timeout 4 s, single-flight/cache por símbolo: definitivo 10 min, desconhecido 15 s; rede indisponível não gera falso positivo) e retornam `ERROR: subscribe failed` com WARN, sem abrir WebSocket; `BINANCE_24H`/`BINANCE_HISTORY` retornam `ERROR: 24h/history request failed` e Coinbase `ERROR: subscribe failed`.
-- **Limites/robustez:** até **64 streams ativos** por adaptador spot/futuros (campos do mesmo símbolo/espécie compartilham o stream); excedentes retornam `ERROR: stream limit reached` sem abrir socket. Conexões WebSocket usam timeout (5 s `ClientWebSocket` / 4 s `BaseSocket`), retry limitado com backoff e circuit breaker (8 falhas → aberto 8 s, falha rápida `ERROR: subscribe failed`), watchdog de 6 s para futuros; frames de erro/close/desconhecidos de futuros publicam `ERROR: subscribe failed` e limpam o estado. `COINBASE` conecta lazily no primeiro subscribe (sem socket ocioso em workbooks só-Binance), desconecta quando ocioso e no reconnect normal envia na 1ª tentativa (até 8 tentativas em falha). O timer de entrega RTD é 500 ms (~2 Hz) com coalescência por célula; futuros usam top-of-book `depth5@500ms` em vez do `@bookTicker` sem throttle (reduz muito CPU/rede) e o `RawWebSocketClient` coalesce rajadas (100 ms, entrega o último quadro); com muitas células/streams a CPU ainda cresce proporcionalmente (reduza campos/streams se necessário).
+- Símbolos sintaticamente válidos mas inexistentes são detectados por uma verificação assíncrona leve (`ticker/price` da Binance via `HttpClient`, timeout 4 s, single-flight/cache LRU limitado a 256 entradas por símbolo: definitivo 10 min, desconhecido 15 s; poda de expirados e limpeza em `ServerTerminate`/`RtdLog.Shutdown`) e retornam `ERROR: subscribe failed` curto, sem abrir WebSocket. Timeout/rate-limit (`null`) **não** é tratado como símbolo válido: spot e futuros repetem a validação com backoff (até 3 tentativas, revalidando o desconhecido) e, se continuar indisponível, retornam `ERROR: subscribe failed` sem abrir stream; watchdog de primeiro valor (8 s) também resolve stream aceito sem dados para `ERROR: subscribe failed`. `BINANCE_24H`/`BINANCE_HISTORY` retornam `ERROR: 24h/history request failed` e Coinbase `ERROR: subscribe failed`.
+- **Limites/robustez:** até **64 streams ativos** por adaptador spot/futuros (campos do mesmo símbolo/espécie compartilham o stream); excedentes retornam `ERROR: stream limit reached` sem abrir socket. Conexões WebSocket usam timeout (5 s `ClientWebSocket` / 4 s `BaseSocket`), retry limitado com backoff e circuit breaker (8 falhas → aberto 8 s, falha rápida `ERROR: subscribe failed`), watchdog de conexão de 6 s e de primeiro valor de 8 s para futuros/spot. No spot, queda de conexão entra em loop de reconexão com backoff linear (máximo padrão 5 tentativas, teto de 30 s, socket novo via fábrica) e, se esgotar, remove o socket órfão, emite erro/closed, publica `ERROR: subscribe failed` nas células e descarta o socket; `Dispose`/`Stop` cancelam o loop sem reconexão pós-stop. Frames de erro/close/desconhecidos e falhas de deserialização publicam `ERROR: subscribe failed` e limpam o estado. `COINBASE` conecta lazily no primeiro subscribe (sem socket ocioso em workbooks só-Binance), desconecta quando ocioso e no reconnect normal envia na 1ª tentativa (até 8 tentativas em falha). O timer de entrega RTD é 500 ms (~2 Hz) com coalescência por célula; futuros usam top-of-book `depth5@500ms` em vez do `@bookTicker` sem throttle (reduz muito CPU/rede) e o `RawWebSocketClient` coalesce rajadas (100 ms, entrega o último quadro); com muitas células/streams a CPU ainda cresce proporcionalmente (reduza campos/streams se necessário).
 - Payloads parciais/inválidos (spot, futuros e `BINANCE_24H`) não publicam `0`/`false`/`1970`/`DateTime.MinValue`/`1m` falsos: o campo permanece `<?>` até chegar valor válido. Valores ausentes/inválidos de futuros (`r=""`, `T=0`, tokens ausentes) seguem a mesma regra; o modelo vendor `Binance24HPrice` é anulável para preservar presença.
 - Campos não implementados, intervalos fora de `0..14`, `depth` fora de `0..9`, argumentos extras, origem inválida ou limite inválido retornam uma mensagem curta `ERROR: ...` e **não** abrem stream. `<!>` é o fallback interno de campo não suportado. `CLOCK` aceita somente `=RTD("crypto",,"CLOCK")`.
+- Entrada `2026/12/17` (v1.2.2): correção do loop de reconexão spot no vendor (backoff/limite/notificação/limpeza de órfão), validação de símbolo com retry/erro claro/watchdog de primeiro valor, cache de validação com LRU/TTL/clear, descarte de `WebException.Response`, `SHA256SUMS.txt` LF puro validado por `sha256sum -c` e harness adversarial com listas válidas/inválidas separadas.
 - Entrada `2026/12/17` (v1.2.1): `BID`/`ASK`/`BID_SIZE`/`ASK_SIZE`/`SPREAD` de futuros vêm do `depthUpdate` top-of-book via stream `@depth5@500ms` (rota `/public/ws/` em USD-M e `dstream.binance.com/ws/` em COIN-M; 2 Hz, sem o custo de CPU do `@bookTicker` sem throttle); `SETTLE_PRICE` lê `P` (estimated settle price); timestamps de Coinbase/24H são convertidos para hora local como os da Binance; `CLOSE` do ticker spot é o fechamento anterior (`PrevDayClosePrice`), igual ao `BINANCE_24H`; `INTERVAL` de candle é a string canônica (`1m`...`1M`); depth limpa níveis antigos quando o livro encolhe/vem vazio.
 - Legado: `BINANCE_24H` faz uma consulta REST por instrumento (com cache por instrumento e tratamento de erro padronizado; não atualiza continuamente). `BINANCE_HISTORY` aceita `(origem, símbolo, [campo], [limite])`, com campos `SYMBOL`, `TRADE_ID`, `PRICE`, `QUANTITY`, `TRADE_TIME`, `IS_BEST_MATCH` e `BUYER_IS_MAKER`; para evitar o limite de 255 caracteres de strings RTD do Excel, **somente `limite=1` é aceito** e o retorno é o valor escalar do campo escolhido no trade mais recente (`limite > 1` retorna `ERROR: use CRYPTORTD_HISTORY UDF for limit > 1`). Para tabelas históricas use as UDFs abaixo.
 - **Limites do Excel (não é bug do XLL):** argumentos RTD muito longos (ex.: campo com 300 caracteres) ou `=RTD("crypto")` sem a assinatura completa são rejeitados pelo próprio Excel (`HRESULT 0x800A03EC`) antes de chegar ao XLL; quando a chamada chega ao XLL, os erros são mensagens curtas `ERROR: ...` (≤ ~120 chars). O Excel também limita strings RTD a 255 caracteres — por isso a tabela histórica é retornada por UDF `object[,]`.
@@ -183,7 +190,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1
 powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1 -Live
 ```
 
-O CI executa os testes offline no runner Windows após o build/verificação dos XLLs e também roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada). Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1` e não fazem parte do CI obrigatório.
+O CI executa os testes offline no runner Windows após o build/verificação dos XLLs, gera `SHA256SUMS.txt` em ASCII/LF puro e o valida com `tests/Test-Sha256Sums.ps1` e `sha256sum -c` (Git Bash), e também roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada). Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1` e não fazem parte do CI obrigatório.
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
 
@@ -207,10 +214,10 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.2.1" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.2" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.2.1.exe`.
+Gera `installer\output\CryptoRtdSetup-1.2.2.exe`.
 
 ## CI/CD
 
