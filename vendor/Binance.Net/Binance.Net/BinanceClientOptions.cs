@@ -45,5 +45,10 @@ namespace Binance.Net
         /// The interval to try to reconnect the websocket after the connection was lost
         /// </summary>
         public TimeSpan ReconnectTryInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// Maximum number of reconnect attempts before the stream is closed with an error
+        /// </summary>
+        public int MaxReconnectAttempts { get; set; } = 5;
     }
 }

@@ -169,8 +169,10 @@ namespace CryptoRtd.Tests
         public static int CreatedTotal;
         public static int DisposedTotal;
         public static ManualResetEventSlim Gate;
+        public readonly List<bool> ConnectOutcomes = new List<bool>();
         public int Connects;
         public int Closes;
+        public DateTime ConnectUtc;
         public bool Disposed;
         public FakeSocket()
         {
@@ -178,19 +180,34 @@ namespace CryptoRtd.Tests
         }
         public void SetEnabledSslProtocols(System.Security.Authentication.SslProtocols protocols) { }
         public event Action OnClose;
-        public event Action<string> OnMessage { add { } remove { } }
-        public event Action<Exception> OnError { add { } remove { } }
-        public event Action OnOpen { add { } remove { } }
+        public event Action<string> OnMessage;
+        public event Action<Exception> OnError;
+        public event Action OnOpen;
         public bool IsClosed { get; private set; }
         public bool IsOpen { get; private set; }
         public bool PingConnection { get; set; }
         public TimeSpan PingInterval { get; set; }
         public Task<bool> Connect()
         {
-            Interlocked.Increment(ref Connects);
+            int attempt = Interlocked.Increment(ref Connects);
             if (Gate != null) Gate.Wait();
-            IsOpen = true; IsClosed = false;
-            return Task.FromResult(true);
+            ConnectUtc = DateTime.UtcNow;
+            bool result = true;
+            if (attempt <= ConnectOutcomes.Count) result = ConnectOutcomes[attempt - 1];
+            IsOpen = result; IsClosed = !result;
+            if (result)
+            {
+                try { OnOpen?.Invoke(); } catch { }
+            }
+            else
+            {
+                try { OnError?.Invoke(new Exception("fake socket connect failed")); } catch { }
+            }
+            return Task.FromResult(result);
+        }
+        public void EmitMessage(string message)
+        {
+            try { OnMessage?.Invoke(message); } catch { }
         }
         public void Send(string data) { }
         public Task Close()
@@ -213,10 +230,17 @@ namespace CryptoRtd.Tests
     public class FakeSocketFactory : IWebsocketFactory
     {
         public readonly List<FakeSocket> Created = new List<FakeSocket>();
+        public readonly List<bool> ConnectOutcomes = new List<bool>();
         public IWebsocket CreateWebsocket(Log log, string url)
         {
             var s = new FakeSocket();
-            lock (Created) Created.Add(s);
+            lock (Created)
+            {
+                int index = Created.Count;
+                Created.Add(s);
+                if (index < ConnectOutcomes.Count)
+                    s.ConnectOutcomes.Add(ConnectOutcomes[index]);
+            }
             return s;
         }
     }

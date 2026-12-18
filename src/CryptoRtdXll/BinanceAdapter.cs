@@ -28,6 +28,11 @@ namespace CryptoRtd
         internal static int MaxActiveStreams = 64;
         internal static int RetryAttempts = 3;
         internal static int BaseRetryDelayMs = 500;
+        internal static int ValidationAttempts = 3;
+        internal static int ValidationRetryDelayMs = 400;
+        internal static int FirstValueWatchdogMs = 8000;
+        internal static int SocketReconnectMaxAttempts = 5;
+        internal static int SocketReconnectIntervalMs = 5000;
         internal static int CircuitBreakerThreshold = 8;
         internal static int CircuitBreakerOpenMs = 8000;
         const int ConnectGateConcurrency = 8;
@@ -153,7 +158,9 @@ namespace CryptoRtd
             {
                 ApiCredentials = credentials,
                 LogVerbosity = CryptoExchange.Net.Logging.LogVerbosity.Warning,
-                LogWriters = { logWriter }
+                LogWriters = { logWriter },
+                MaxReconnectAttempts = Math.Max(1, SocketReconnectMaxAttempts),
+                ReconnectTryInterval = TimeSpan.FromMilliseconds(Math.Max(10, SocketReconnectIntervalMs))
             });
 
             BinanceClient.SetDefaultOptions(new BinanceClientOptions()
@@ -1286,6 +1293,46 @@ namespace CryptoRtd
         }
 
         // ---- Shared subscribe retry/cleanup ---------------------------------
+        private void HandleSubscriptionTerminal(StreamState state, BinanceStreamSubscription subscription, string kind, string reason)
+        {
+            if (_stopped) return;
+            bool current;
+            lock (_sync)
+            {
+                current = IsStateCurrentLocked(state) && ReferenceEquals(state.Subscription, subscription);
+            }
+            if (!current) return;
+            FailState(state, "ERROR: subscribe failed", reason);
+        }
+
+        private void StartFirstValueWatchdog(StreamState state, string kind)
+        {
+            int timeout = Math.Max(50, FirstValueWatchdogMs);
+            var token = _cts.Token;
+            var task = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(timeout, token).ConfigureAwait(false);
+                    if (_stopped || token.IsCancellationRequested) return;
+                    bool current;
+                    lock (_sync)
+                    {
+                        current = IsStateCurrentLocked(state) && state.Cache == null;
+                    }
+                    if (!current) return;
+                    FailState(state, "ERROR: subscribe failed",
+                        kind + " stream produced no data within " + timeout + "ms (symbol may be invalid/unavailable)");
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (!_stopped) Log.Debug(ex, "First value watchdog failed instrument={0}", state.Instrument);
+                }
+            });
+            TrackTask(task);
+        }
+
         private void LaunchSubscription(StreamState state, string kind,
             Func<Task<CallResult<BinanceStreamSubscription>>> subscribe)
         {
@@ -1295,13 +1342,36 @@ namespace CryptoRtd
                 {
                     if (_stopped || _cts.IsCancellationRequested) return;
                     // Existence check for syntactically valid but non-existent symbols.
+                    // Unknown (timeout/rate limit) is NOT treated as valid: retry
+                    // with backoff and fail clearly if validation remains unavailable.
+                    int validationAttempts = Math.Max(1, ValidationAttempts);
                     bool? symbolCheck = null;
-                    try { symbolCheck = await SymbolValidation.CheckAsync("spot", state.Instrument).ConfigureAwait(false); }
-                    catch { }
+                    for (int validationAttempt = 1; validationAttempt <= validationAttempts; validationAttempt++)
+                    {
+                        if (_stopped || _cts.IsCancellationRequested) return;
+                        try
+                        {
+                            symbolCheck = await SymbolValidation.CheckAsync("spot", state.Instrument,
+                                validationAttempt > 1).ConfigureAwait(false);
+                        }
+                        catch { symbolCheck = null; }
+                        if (_stopped || _cts.IsCancellationRequested) return;
+                        if (symbolCheck.HasValue) break;
+                        if (validationAttempt < validationAttempts)
+                        {
+                            int validationDelay = Math.Max(50, ValidationRetryDelayMs) * validationAttempt;
+                            if (_cts.Token.WaitHandle.WaitOne(validationDelay)) return;
+                        }
+                    }
                     if (_stopped || _cts.IsCancellationRequested) return;
                     if (symbolCheck == true)
                     {
                         FailState(state, "ERROR: subscribe failed", "symbol rejected by Binance exchange");
+                        return;
+                    }
+                    if (!symbolCheck.HasValue)
+                    {
+                        FailState(state, "ERROR: subscribe failed", "symbol validation timed out/unavailable");
                         return;
                     }
 
@@ -1334,6 +1404,7 @@ namespace CryptoRtd
                             {
                                 RecordConnectSuccess();
                                 bool keep;
+                                var subscription = result.Data;
                                 lock (_sync)
                                 {
                                     keep = !_stopped && IsStateCurrentLocked(state);
@@ -1341,16 +1412,33 @@ namespace CryptoRtd
                                     {
                                         state.Active = true;
                                         state.Pending = false;
-                                        state.Subscription = result.Data;
+                                        state.Subscription = subscription;
                                     }
                                 }
                                 if (!keep)
                                 {
-                                    try { socketClient.UnsubscribeFromStream(result.Data); } catch { }
+                                    try { socketClient.UnsubscribeFromStream(subscription); } catch { }
                                     Log.Debug("Discarding late Binance {0} subscription instrument={1}", kind, state.Instrument);
                                     return;
                                 }
+                                subscription.Closed += () =>
+                                    HandleSubscriptionTerminal(state, subscription, kind, "stream closed (reconnect failed)");
+                                subscription.Error += ex =>
+                                {
+                                    if (_stopped) return;
+                                    if (ex is BinanceStreamException)
+                                    {
+                                        HandleSubscriptionTerminal(state, subscription, kind,
+                                            "stream error: " + RtdLog.SanitizeOneLine(ex.Message, 160));
+                                    }
+                                    else if (LogThrottle.Allow("binance-socket-error|" + kind, 60000))
+                                    {
+                                        Log.Warn("Binance {0} socket error instrument={1}: {2}",
+                                            kind, state.Instrument, RtdLog.SanitizeOneLine(ex != null ? ex.Message : "unknown", 160));
+                                    }
+                                };
                                 Log.Info("Binance {0} subscribed instrument={1}", kind, state.Instrument);
+                                StartFirstValueWatchdog(state, kind);
                                 return;
                             }
                             RecordConnectFailure();

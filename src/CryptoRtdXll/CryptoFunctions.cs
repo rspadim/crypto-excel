@@ -666,7 +666,7 @@ namespace CryptoRtdXll
                 request.Method = "GET";
                 request.Timeout = requestMs;
                 request.ReadWriteTimeout = requestMs;
-                request.UserAgent = "CryptoRtd/1.2.1";
+                request.UserAgent = "CryptoRtd/1.2.2";
                 var localRequest = request;
                 abortTimer = new Timer(_ => { try { localRequest.Abort(); } catch { } }, null, abortMs, Timeout.Infinite);
                 using (var response = (HttpWebResponse)request.GetResponse())
@@ -688,22 +688,24 @@ namespace CryptoRtdXll
             }
             catch (WebException we)
             {
-                var response = we.Response as HttpWebResponse;
                 int status = 0;
                 int retryAfter = 0;
                 bool rateLimited = false;
-                if (response != null)
+                using (var response = we.Response as HttpWebResponse)
                 {
-                    try
+                    if (response != null)
                     {
-                        status = (int)response.StatusCode;
-                        rateLimited = status == 429 || status == 418 || status == 503;
-                        string ra = response.Headers["Retry-After"];
-                        if (!string.IsNullOrEmpty(ra))
-                            int.TryParse(ra, NumberStyles.Integer, CultureInfo.InvariantCulture, out retryAfter);
-                        if (rateLimited && retryAfter <= 0) retryAfter = 30;
+                        try
+                        {
+                            status = (int)response.StatusCode;
+                            rateLimited = status == 429 || status == 418 || status == 503;
+                            string ra = response.Headers["Retry-After"];
+                            if (!string.IsNullOrEmpty(ra))
+                                int.TryParse(ra, NumberStyles.Integer, CultureInfo.InvariantCulture, out retryAfter);
+                            if (rateLimited && retryAfter <= 0) retryAfter = 30;
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
                 WarnThrottled("request-failed", "CRYPTORTD_HISTORY request failed instrument=" +
                     RtdLog.SanitizeOneLine(instrument, 40) + " limit=" + limit + " status=" + status +

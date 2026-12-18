@@ -360,14 +360,25 @@ function Run-AdversarialScenario {
   try {
     $ctx = Start-OwnExcel $env
     $ws = Initialize-Sheet $ctx 'Adversarial'
-    $formulas = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($bad in @('BTC/USDT','BTC..USDT','BTC-USDT','BTC USD','BTCUSDT','BTCUSDT','NOSUCHUSDT')) {
+    $valid = New-Object 'System.Collections.Generic.List[string]'
+    $invalid = New-Object 'System.Collections.Generic.List[string]'
+    $validSeen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $invalidSeen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($f in @(
+      '=RTD("crypto",,"BINANCE","BTCUSDT","BID")',
+      '=RTD("crypto",,"BINANCE","BTCUSDT","LAST")',
+      '=RTD("crypto",,"COINBASE","BTC-USD","BID")',
+      '=RTD("crypto",,"COINBASE","BTC-USD","TIME")',
+      '=RTD("crypto",,"BINANCE_FUTURES","BTCUSDT","BID")'
+    )) { if ($validSeen.Add($f)) { [void]$valid.Add($f) } }
+    function Add-Invalid([string]$f) { if ($invalidSeen.Add($f)) { [void]$invalid.Add($f) } }
+    foreach ($bad in @('BTC/USDT','BTC..USDT','BTC-USDT','BTC USD','NOSUCHUSDT')) {
       foreach ($fld in @('BID','ASK','LAST','HIGH','LOW','VOL','QUOTE_VOL','VWAP','SPREAD')) {
-        [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""$bad"",""$fld"")")
+        Add-Invalid "=RTD(""crypto"",,""BINANCE"",""$bad"",""$fld"")"
       }
     }
-    foreach ($i in 0..11) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""NOSUCH$i"+"USDT"",""BID"")") }
-    foreach ($fld in @('BID','ASK','LAST','OPEN','HIGH','LOW')) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE"",""BTCUSDT"",""NOFIELD_$fld"")") }
+    foreach ($i in 0..11) { Add-Invalid "=RTD(""crypto"",,""BINANCE"",""NOSUCH${i}USDT"",""BID"")" }
+    foreach ($fld in @('BID','ASK','LAST','OPEN','HIGH','LOW')) { Add-Invalid "=RTD(""crypto"",,""BINANCE"",""BTCUSDT"",""NOFIELD_$fld"")" }
     foreach ($f in @(
       '=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",99,"CLOSE")',
       '=RTD("crypto",,"BINANCE_CANDLE","BTCUSDT",-1,"CLOSE")',
@@ -377,39 +388,75 @@ function Run-AdversarialScenario {
       '=RTD("crypto",,"FOO","BTCUSDT","BID")',
       '=RTD("crypto",,"BINANCE","BTCUSDT","BID",0)',
       '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT","PRICE",2)',
-      '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT",-1)'
-    )) { [void]$formulas.Add($f) }
-    foreach ($bad in @('BTCUSDT','BTC_USD','BTC-USD','BTC/USD','ETH-USD')) { foreach ($fld in @('BID','FOO','TIME')) { if ($bad -eq 'ETH-USD' -and $fld -eq 'BID') { $formulas.Add("=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")") } elseif ($bad -ne 'ETH-USD') { $formulas.Add("=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")") } } }
-    foreach ($fld in @('BID','ASK','LAST')) { [void]$formulas.Add("=RTD(""crypto"",,""BINANCE_FUTURES"",""NOSUCHFUT"",""$fld"")") }
-    if ($formulas.Count -gt 120) { $formulas = $formulas.GetRange(0, 120) }
+      '=RTD("crypto",,"BINANCE_HISTORY","BTCUSDT",-1)',
+      '=RTD("crypto",,"COINBASE","ETH-USD","FOO")'
+    )) { Add-Invalid $f }
+    foreach ($bad in @('BTCUSDT','BTC_USD','BTC/USD')) {
+      foreach ($fld in @('BID','FOO','TIME')) { Add-Invalid "=RTD(""crypto"",,""COINBASE"",""$bad"",""$fld"")" }
+    }
+    foreach ($fld in @('BID','ASK','LAST')) { Add-Invalid "=RTD(""crypto"",,""BINANCE_FUTURES"",""NOSUCHFUT"",""$fld"")" }
+
+    $maxTotal = 120
+    if (($valid.Count + $invalid.Count) -gt $maxTotal) {
+      $keepInvalid = [Math]::Max(1, $maxTotal - $valid.Count)
+      if ($invalid.Count -gt $keepInvalid) { $invalid.RemoveRange($keepInvalid, $invalid.Count - $keepInvalid) }
+    }
+    $formulas = New-Object 'System.Collections.Generic.List[string]'
+    $formulas.AddRange($valid)
+    $formulas.AddRange($invalid)
+    $validCount = $valid.Count
+    $invalidCount = $invalid.Count
     $script:formulaBlockRejects = @()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Set-FormulaBlock $ws 'A1' $formulas.ToArray()
-    $pending = $formulas.Count
-    while ($sw.ElapsedMilliseconds -lt 10000) {
+    while ($sw.ElapsedMilliseconds -lt 25000) {
       Start-Sleep -Milliseconds 250
-      $vals = Get-ColumnValues $ws $formulas.Count
-      $pending = 0
-      foreach ($v in $vals) {
-        if ($null -eq $v -or ($v -is [string] -and ($v.Trim() -eq '' -or $v -eq '<?>'))) { $pending++ }
+      $valsPoll = Get-ColumnValues $ws $formulas.Count
+      $pendingPoll = 0
+      foreach ($v in $valsPoll) {
+        if ($null -eq $v -or ($v -is [string] -and ($v.Trim() -eq '' -or $v -eq '<?>'))) { $pendingPoll++ }
       }
-      if ($pending -eq 0) { break }
+      if ($pendingPoll -eq 0) { break }
     }
     $vals = Get-ColumnValues $ws $formulas.Count
     $sw.Stop()
-    $errors = 0; $empty = 0; $long = 0; $multiline = 0; $pending = 0
-    foreach ($v in $vals) {
-      if ($null -eq $v -or ($v -is [string] -and $v.Trim() -eq '')) { $empty++; continue }
+    $rejectSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($r in @($script:formulaBlockRejects)) { if ($r) { [void]$rejectSet.Add([string]$r) } }
+    $validOk = 0; $validBad = 0; $validEmpty = 0; $validPending = 0
+    for ($i = 0; $i -lt $validCount; $i++) {
+      $v = $vals[$i]
+      if ($null -eq $v -or ($v -is [string] -and $v.Trim() -eq '')) { $validEmpty++; continue }
+      if ($v -is [string] -and $v -eq '<?>') { $validPending++; continue }
+      if (($v -is [string] -and $v.StartsWith('ERROR')) -or ($v -is [int] -and $v -lt 0 -and $v -gt -2147483648)) { $validBad++; continue }
+      $validOk++
+    }
+    $errors = 0; $invalidEmpty = 0; $pending = 0; $wrong = 0; $long = 0; $multiline = 0; $rejects = 0
+    for ($j = 0; $j -lt $invalidCount; $j++) {
+      $idx = $validCount + $j
+      $f = $invalid[$j]
+      $v = $vals[$idx]
+      $isEmpty = ($null -eq $v -or ($v -is [string] -and $v.Trim() -eq ''))
+      if ($rejectSet.Contains($f) -and $isEmpty) { $rejects++; continue }
+      if ($isEmpty) { $invalidEmpty++; continue }
       if ($v -is [string] -and $v -eq '<?>') { $pending++; continue }
-      if ($v -is [string] -and $v.StartsWith('ERROR')) { $errors++; if ($v.Length -gt 160) { $long++ }; if ($v.Contains("`n") -or $v.Contains("`r")) { $multiline++ } }
-      elseif ($v -is [int] -and $v -lt 0) { $errors++ }
-      else { $errors++ }
+      if ($v -is [string] -and $v.StartsWith('ERROR')) {
+        $errors++
+        if ($v.Length -gt 160) { $long++ }
+        if ($v.Contains("`n") -or $v.Contains("`r")) { $multiline++ }
+        continue
+      }
+      if ($v -is [int] -and $v -lt 0 -and $v -gt -2147483648) { $errors++; continue }
+      $wrong++
     }
     $stats = Get-LogStats $env.LogFile
-    $rejects = @($script:formulaBlockRejects).Count
-    Add-Check 'adversarial' 'all invalid cells resolve to short ERROR (no pending)' ($pending -eq 0 -and ($errors + $rejects) -eq $formulas.Count -and $long -eq 0 -and $multiline -eq 0) ("total=$($formulas.Count) error=$errors excelRejected=$rejects pending=$pending empty=$empty ms=$($sw.ElapsedMilliseconds) rejected=$($script:formulaBlockRejects -join '|')")
+    Add-Check 'adversarial' 'valid cells resolve values; invalid cells resolve short ERROR (no pending)' (
+      $validCount -ge 1 -and $invalidCount -ge 1 -and
+      $validOk -eq $validCount -and $validBad -eq 0 -and $validEmpty -eq 0 -and $validPending -eq 0 -and
+      ($errors + $rejects) -eq $invalidCount -and $pending -eq 0 -and $invalidEmpty -eq 0 -and
+      $wrong -eq 0 -and $long -eq 0 -and $multiline -eq 0
+    ) ("total=$($formulas.Count) valid=$validOk/$validCount invalidError=$errors excelRejected=$rejects invalidTotal=$invalidCount pending=$pending empty=$invalidEmpty wrong=$wrong ms=$($sw.ElapsedMilliseconds) rejected=$($script:formulaBlockRejects -join '|')")
     Add-Check 'adversarial' 'invalid-cell log storm throttled; no ERROR as First value' ($stats.Warn -le 35 -and $stats.FirstValueError -eq 0) ("warn=$($stats.Warn) lines=$($stats.Lines) firstError=$($stats.FirstValueError)")
-    $res.cells = $formulas.Count; $res.warn = $stats.Warn; $res.lines = $stats.Lines; $res.firstValueError = $stats.FirstValueError
+    $res.cells = $formulas.Count; $res.valid = $validCount; $res.invalid = $invalidCount; $res.errors = $errors; $res.rejected = $rejects; $res.warn = $stats.Warn; $res.lines = $stats.Lines; $res.firstValueError = $stats.FirstValueError
     Release-Com $ws; $ws = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     $res.close = Close-OwnExcel $ctx; $ctx = $null
   } finally { if ($ctx) { Close-OwnExcel $ctx | Out-Null } }

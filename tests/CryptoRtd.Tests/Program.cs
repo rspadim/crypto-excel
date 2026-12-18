@@ -66,6 +66,11 @@ namespace CryptoRtd.Tests
                     TestDriftPeriodicAndError();
                     TestSpotDedupAndNonexistentSymbol();
                     TestFuturesBookDepthAndRawThrottle();
+                    TestVendorReconnectLoopAndShutdown();
+                    TestVendorWsServerReconnect();
+                    TestSpotAdapterReconnectAndTerminalErrors();
+                    TestFuturesFirstValueWatchdog();
+                    TestSymbolValidationCacheTimeoutAndRetries();
                     TestBaseSocketDisposeNonBlocking();
                     TestWebSocketConnectTimeoutAndPendingDisconnect();
                     TestWebSocketAndVendorDispose();

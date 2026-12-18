@@ -164,6 +164,7 @@ namespace CryptoRtdXll
                 _subMgr.Clear();
             }
             try { CryptoFunctions.ClearCache(); } catch { }
+            try { SymbolValidation.ClearCache(); } catch { }
             log.Info("ServerTerminate complete");
             RtdLog.Flush();
         }

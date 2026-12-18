@@ -144,6 +144,7 @@ namespace CryptoExchange.Net
             try
             {
                 var response = await request.GetResponse().ConfigureAwait(false);
+                using (response as IDisposable)
                 using (var reader = new StreamReader(response.GetResponseStream()))
                 {
                     returnedData = await reader.ReadToEndAsync().ConfigureAwait(false);
@@ -153,16 +154,31 @@ namespace CryptoExchange.Net
             }
             catch (WebException we)
             {
-                var response = (HttpWebResponse)we.Response;
+                var response = we.Response as HttpWebResponse;
+                string responseData = null;
+                int statusCode = 0;
+                string statusDescription = null;
                 try
                 {
-                    var reader = new StreamReader(response.GetResponseStream());
-                    var responseData = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    log.Write(LogVerbosity.Warning, "Server returned an error: " + responseData);
-                    return new CallResult<string>(null, ParseErrorResponse(responseData));
+                    if (response != null)
+                    {
+                        statusCode = (int)response.StatusCode;
+                        statusDescription = response.StatusDescription;
+                        using (var reader = new StreamReader(response.GetResponseStream()))
+                            responseData = await reader.ReadToEndAsync().ConfigureAwait(false);
+                    }
                 }
                 catch (Exception)
                 {
+                }
+                finally
+                {
+                    try { response?.Dispose(); } catch { }
+                }
+                if (responseData != null)
+                {
+                    log.Write(LogVerbosity.Warning, "Server returned an error: " + responseData);
+                    return new CallResult<string>(null, ParseErrorResponse(responseData));
                 }
 
                 var infoMessage = "No response from server";
@@ -173,7 +189,7 @@ namespace CryptoExchange.Net
                     return new CallResult<string>(null, new WebError(infoMessage));
                 }
 
-                infoMessage = $"Status: {response.StatusCode}-{response.StatusDescription}, Message: {we.Message}";
+                infoMessage = $"Status: {statusCode}-{statusDescription}, Message: {we.Message}";
                 log.Write(LogVerbosity.Warning, infoMessage);
                 return new CallResult<string>(null, new ServerError(infoMessage));
             }

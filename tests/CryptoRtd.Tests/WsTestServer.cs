@@ -28,6 +28,7 @@ namespace CryptoRtd.Tests
         int _subscribes;
         int _unsubscribes;
         int _priceSeq;
+        int _rejectConnections;
 
         public readonly string Url;
         public bool CloseOnConnect { get; set; }
@@ -39,6 +40,8 @@ namespace CryptoRtd.Tests
         public int Disconnects { get { return Volatile.Read(ref _disconnects); } }
         public int Subscribes { get { return Volatile.Read(ref _subscribes); } }
         public int Unsubscribes { get { return Volatile.Read(ref _unsubscribes); } }
+        public string OnConnectMessage { get; set; }
+        public int RejectNextConnections { get { return Volatile.Read(ref _rejectConnections); } set { Volatile.Write(ref _rejectConnections, value); } }
 
         public WsTestServer()
         {
@@ -67,6 +70,13 @@ namespace CryptoRtd.Tests
             NetworkStream stream = null;
             try
             {
+                bool reject;
+                lock (_clientsLock)
+                {
+                    reject = _rejectConnections > 0;
+                    if (reject) _rejectConnections--;
+                }
+                if (reject) return;
                 stream = client.GetStream();
                 string headers = await ReadHeaders(stream).ConfigureAwait(false);
                 if (headers == null) return;
@@ -104,6 +114,9 @@ namespace CryptoRtd.Tests
                     await Task.Delay(100).ConfigureAwait(false);
                     return;
                 }
+                string onConnect = OnConnectMessage;
+                if (!string.IsNullOrEmpty(onConnect))
+                    await SendText(stream, onConnect).ConfigureAwait(false);
 
                 while (!_cts.IsCancellationRequested)
                 {
@@ -253,6 +266,21 @@ namespace CryptoRtd.Tests
                 await stream.WriteAsync(frame, 0, frame.Length).ConfigureAwait(false);
                 await stream.FlushAsync().ConfigureAwait(false);
             }
+        }
+
+        public int DropAllClients()
+        {
+            List<TcpClient> copy;
+            lock (_clientsLock)
+            {
+                copy = new List<TcpClient>(_clients);
+                _clients.Clear();
+            }
+            foreach (var c in copy)
+            {
+                try { c.Close(); } catch { }
+            }
+            return copy.Count;
         }
 
         public void Dispose()

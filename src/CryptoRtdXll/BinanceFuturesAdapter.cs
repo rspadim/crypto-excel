@@ -82,6 +82,7 @@ namespace CryptoRtd
             public string Url;
             public RawWebSocketClient Client;
             public Func<JObject, bool> Handler;
+            public volatile bool ReceivedMessage;
             public readonly HashSet<string> Paths = new HashSet<string>(StringComparer.Ordinal);
         }
 
@@ -95,7 +96,11 @@ namespace CryptoRtd
 
         internal static int MaxActiveStreams = 64;
         internal static int ConnectWatchdogMs = 6000;
+        internal static int ValidationAttempts = 3;
+        internal static int ValidationRetryDelayMs = 400;
+        internal static int FirstValueWatchdogMs = 8000;
         internal static int MessageThrottleMs = 100;
+        internal static Func<Uri, RawWebSocketClient> RawClientFactoryForTests;
         internal static int CircuitBreakerThreshold = 8;
         internal static int CircuitBreakerOpenMs = 8000;
         static readonly object CircuitSync = new object();
@@ -284,13 +289,31 @@ namespace CryptoRtd
                                     "stream service temporarily unavailable (circuit open)");
                                 return;
                             }
+                            int validationAttempts = Math.Max(1, ValidationAttempts);
                             bool? symbolCheck = null;
-                            try { symbolCheck = await SymbolValidation.CheckAsync(checkKind, symbol).ConfigureAwait(false); }
-                            catch { }
+                            for (int validationAttempt = 1; validationAttempt <= validationAttempts; validationAttempt++)
+                            {
+                                if (_stopped) return;
+                                try
+                                {
+                                    symbolCheck = await SymbolValidation.CheckAsync(checkKind, symbol,
+                                        validationAttempt > 1).ConfigureAwait(false);
+                                }
+                                catch { symbolCheck = null; }
+                                if (_stopped) return;
+                                if (symbolCheck.HasValue) break;
+                                if (validationAttempt < validationAttempts)
+                                    await Task.Delay(Math.Max(50, ValidationRetryDelayMs) * validationAttempt).ConfigureAwait(false);
+                            }
                             if (_stopped) return;
                             if (symbolCheck == true)
                             {
                                 FailSocketState(capturedState, "ERROR: subscribe failed", "symbol rejected by Binance exchange");
+                                return;
+                            }
+                            if (!symbolCheck.HasValue)
+                            {
+                                FailSocketState(capturedState, "ERROR: subscribe failed", "symbol validation timed out/unavailable");
                                 return;
                             }
                             RawWebSocketClient client = null;
@@ -302,7 +325,8 @@ namespace CryptoRtd
                                 if (!_socketStates.TryGetValue(capturedState.Key, out current) || !ReferenceEquals(current, capturedState))
                                     return;
                                 startUrl = capturedState.Url;
-                                client = new RawWebSocketClient(new Uri(startUrl));
+                                var factory = RawClientFactoryForTests;
+                                client = factory != null ? factory(new Uri(startUrl)) : new RawWebSocketClient(new Uri(startUrl));
                                 client.MessageThrottleMs = MessageThrottleMs;
                                 var stateRef = capturedState;
                                 var h = stateRef.Handler;
@@ -361,19 +385,34 @@ namespace CryptoRtd
                                     while (sw.ElapsedMilliseconds < timeout)
                                     {
                                         if (_stopped || !IsSocketStateCurrent(watchState)) return;
-                                        if (watchClient.IsConnected) return;
+                                        if (watchClient.IsConnected) break;
                                         await Task.Delay(50).ConfigureAwait(false);
                                     }
-                                    if (!_stopped && IsSocketStateCurrent(watchState) && !watchClient.IsConnected)
+                                    if (_stopped || !IsSocketStateCurrent(watchState)) return;
+                                    if (!watchClient.IsConnected)
                                     {
                                         RecordConnectFailure();
                                         FailSocketState(watchState, "ERROR: subscribe failed", "stream connect timeout");
+                                        return;
+                                    }
+                                    int firstTimeout = Math.Max(50, FirstValueWatchdogMs);
+                                    sw.Restart();
+                                    while (sw.ElapsedMilliseconds < firstTimeout)
+                                    {
+                                        if (_stopped || !IsSocketStateCurrent(watchState)) return;
+                                        if (watchState.ReceivedMessage) return;
+                                        await Task.Delay(50).ConfigureAwait(false);
+                                    }
+                                    if (!_stopped && IsSocketStateCurrent(watchState) && !watchState.ReceivedMessage)
+                                    {
+                                        FailSocketState(watchState, "ERROR: subscribe failed",
+                                            "stream produced no data within " + firstTimeout + "ms (symbol may be invalid/unavailable)");
                                     }
                                 }
                                 catch (Exception ex)
                                 {
                                     if (!_stopped)
-                                        Log.Debug(ex, "Futures stream connect watchdog failed key={0}", watchState.Key);
+                                        Log.Debug(ex, "Futures stream watchdog failed key={0}", watchState.Key);
                                 }
                             });
                         }
@@ -470,6 +509,10 @@ namespace CryptoRtd
             {
                 FailSocketState(stateRef, "ERROR: subscribe failed",
                     "unexpected stream frame: " + RtdLog.SanitizeOneLine(msg.ToString(Newtonsoft.Json.Formatting.None), 200));
+            }
+            else
+            {
+                stateRef.ReceivedMessage = true;
             }
         }
 

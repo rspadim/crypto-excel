@@ -1,6 +1,7 @@
 using Binance.Net.Converters;
 using Binance.Net.Objects;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -27,6 +28,9 @@ namespace Binance.Net
         private string baseWebsocketCombinedAddress;
         private ReconnectBehaviour reconnectBehaviour;
         private TimeSpan reconnectInterval;
+        private int maxReconnectAttempts = 5;
+        private const int MinReconnectIntervalMs = 10;
+        private const int MaxReconnectBackoffMs = 30000;
 
         private readonly List<BinanceStream> sockets = new List<BinanceStream>();
         private bool disposed;
@@ -305,9 +309,10 @@ namespace Binance.Net
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
 
-            socketResult.Data.Socket.OnMessage += (msg) =>
+            socketResult.Data.MessageHandler = (msg) =>
             {
                 log.Write(LogVerbosity.Debug, $"Data received on sub of {typeof(BinanceStreamOrderBook)}: " + msg);
+                if (TryReportErrorFrame(socketResult.Data, msg)) return;
                 var result = Deserialize<BinanceCombinedStream<BinanceStreamOrderBook>>(msg, false);
                 if (result.Success)
                 {
@@ -317,7 +322,7 @@ namespace Binance.Net
                     onMessage?.Invoke(result.Data.Data);
                 }
                 else
-                    log.Write(LogVerbosity.Info, $"Couldn't deserialize data received from combined stream of type {typeof(BinanceStreamOrderBook)}: " + result.Error);
+                    ReportProtocolError(socketResult.Data, $"Couldn't deserialize data received from combined stream of type {typeof(BinanceStreamOrderBook)}: " + result.Error);
             };
 
             log.Write(LogVerbosity.Info, "Started combined stream of type " + typeof(BinanceStreamOrderBook));
@@ -361,6 +366,7 @@ namespace Binance.Net
                 if (target != null)
                 {
                     target.TryReconnect = false;
+                    try { target.StopReconnect(); } catch { }
                     sockets.Remove(target);
                 }
             }
@@ -402,6 +408,8 @@ namespace Binance.Net
             foreach (var s in list)
             {
                 try { s.TryReconnect = false; } catch { }
+                try { s.Reconnecting = false; } catch { }
+                try { s.StopReconnect(); } catch { }
                 try { s.Socket?.Dispose(); } catch { }
                 try { s.StreamResult?.InvokeClosed(); } catch { }
             }
@@ -413,14 +421,15 @@ namespace Binance.Net
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
 
-            socketResult.Data.Socket.OnMessage += (msg) =>
+            socketResult.Data.MessageHandler = (msg) =>
             {
                 log.Write(LogVerbosity.Debug, $"Data received on sub of {typeof(T)}: " + msg);
+                if (TryReportErrorFrame(socketResult.Data, msg)) return;
                 var result = Deserialize<T>(msg, false);
                 if (result.Success)
                     onMessage?.Invoke(result.Data);
                 else
-                    log.Write(LogVerbosity.Warning, $"Couldn't deserialize data received from {typeof(T)} stream: " + result.Error);
+                    ReportProtocolError(socketResult.Data, $"Couldn't deserialize data received from {typeof(T)} stream: " + result.Error);
             };
 
             log.Write(LogVerbosity.Info, $"Started stream for {typeof(T)}");
@@ -433,14 +442,15 @@ namespace Binance.Net
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
 
-            socketResult.Data.Socket.OnMessage += (msg) =>
+            socketResult.Data.MessageHandler = (msg) =>
             {
                 log.Write(LogVerbosity.Debug, $"Data received on sub of {typeof(T)}: " + msg);
+                if (TryReportErrorFrame(socketResult.Data, msg)) return;
                 var result = Deserialize<BinanceCombinedStream<T>>(msg, false);
                 if (result.Success)
                     onMessage?.Invoke(result.Data.Data);
                 else
-                    log.Write(LogVerbosity.Info, $"Couldn't deserialize data received from combined stream of type {typeof(T)}: " + result.Error);
+                    ReportProtocolError(socketResult.Data, $"Couldn't deserialize data received from combined stream of type {typeof(T)}: " + result.Error);
             };
 
             log.Write(LogVerbosity.Info, "Started combined stream of type " + typeof(T));
@@ -453,15 +463,16 @@ namespace Binance.Net
             if (!socketResult.Success)
                 return new CallResult<BinanceStreamSubscription>(null, socketResult.Error);
 
-            socketResult.Data.Socket.OnMessage += (msg) =>
+            socketResult.Data.MessageHandler = (msg) =>
             {
+                if (TryReportErrorFrame(socketResult.Data, msg)) return;
                 if (msg.Contains(AccountUpdateEvent))
                 {
                     var result = Deserialize<BinanceStreamAccountInfo>(msg, false);
                     if (result.Success)
                         onAccountInfoMessage?.Invoke(result.Data);
                     else
-                        log.Write(LogVerbosity.Warning, "Couldn't deserialize data received from account stream: " + result.Error);
+                        ReportProtocolError(socketResult.Data, "Couldn't deserialize data received from account stream: " + result.Error);
                 }
                 else if (msg.Contains(ExecutionUpdateEvent))
                 {
@@ -470,7 +481,7 @@ namespace Binance.Net
                     if (result.Success)
                         onOrderUpdateMessage?.Invoke(result.Data);
                     else
-                        log.Write(LogVerbosity.Warning, "Couldn't deserialize data received from order stream: " + result.Error);
+                        ReportProtocolError(socketResult.Data, "Couldn't deserialize data received from order stream: " + result.Error);
                 }
             };
 
@@ -488,15 +499,8 @@ namespace Binance.Net
                         return new CallResult<BinanceStream>(null, new CantConnectError());
                 }
                 var socket = SocketFactory.CreateWebsocket(log, url);
-                var socketObject = new BinanceStream() { Socket = socket, StreamResult = new BinanceStreamSubscription() { StreamId = NextStreamId() } };
-                socket.SetEnabledSslProtocols(protocols);
-
-                socket.OnClose += () => Socket_OnClose(socketObject);
-
-                socket.OnError += Socket_OnError;
-                socket.OnError += socketObject.StreamResult.InvokeError;
-
-                socket.OnOpen += Socket_OnOpen;
+                var socketObject = new BinanceStream() { Url = url, StreamResult = new BinanceStreamSubscription() { StreamId = NextStreamId() } };
+                AttachSocket(socketObject, socket);
                 var connected = await socket.Connect().ConfigureAwait(false);
                 if (!connected)
                 {
@@ -518,6 +522,7 @@ namespace Binance.Net
                 if (rejected)
                 {
                     try { socketObject.TryReconnect = false; } catch { }
+                    try { socketObject.StopReconnect(); } catch { }
                     try { socket.Dispose(); } catch { }
                     log.Write(LogVerbosity.Info, "Socket client disposed while connecting; socket closed");
                     return new CallResult<BinanceStream>(null, new CantConnectError());
@@ -538,6 +543,7 @@ namespace Binance.Net
             baseWebsocketCombinedAddress = options.BaseSocketCombinedAddress;
             reconnectBehaviour = options.ReconnectTryBehaviour;
             reconnectInterval = options.ReconnectTryInterval;
+            maxReconnectAttempts = options.MaxReconnectAttempts;
         }
 
         private void Socket_OnOpen()
@@ -550,58 +556,212 @@ namespace Binance.Net
             log.Write(LogVerbosity.Error, $"Socket error {e?.Message}");
         }
 
+        private void AttachSocket(BinanceStream stream, IWebsocket socket)
+        {
+            stream.Socket = socket;
+            socket.SetEnabledSslProtocols(protocols);
+            socket.OnClose += () => Socket_OnClose(stream);
+            socket.OnError += Socket_OnError;
+            socket.OnError += ex => { try { stream.StreamResult?.InvokeError(ex); } catch { } };
+            socket.OnOpen += Socket_OnOpen;
+            socket.OnMessage += msg =>
+            {
+                try
+                {
+                    var handler = stream.MessageHandler;
+                    if (handler != null) handler(msg);
+                }
+                catch (Exception ex)
+                {
+                    log.Write(LogVerbosity.Error, "Error handling websocket message: " + ex.Message);
+                }
+            };
+        }
+
+        private bool TryReportErrorFrame(BinanceStream stream, string msg)
+        {
+            try
+            {
+                var obj = JObject.Parse(msg);
+                if (obj["code"] == null && obj["error"] == null) return false;
+                string detail = (string)obj["msg"] ?? (string)obj["m"] ?? (string)obj["error"] ?? msg;
+                ReportProtocolError(stream, "Stream error frame: " + detail);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void ReportProtocolError(BinanceStream stream, string message)
+        {
+            log.Write(LogVerbosity.Warning, message);
+            try { stream.StreamResult?.InvokeError(new BinanceStreamException(message)); } catch { }
+        }
+
         private void Socket_OnClose(object sender)
         {
             var con = (BinanceStream)sender;
-            bool isDisposed;
+            bool startReconnect = false;
+            bool invokeClosed = false;
             lock (sockets)
-                isDisposed = disposed;
-            if (!isDisposed && reconnectBehaviour == ReconnectBehaviour.AutoReconnect && con.TryReconnect)
+            {
+                if (con.Reconnecting)
+                {
+                    // A socket used by the reconnect loop closed/timed out; the
+                    // loop itself owns the next attempt and terminal signaling.
+                    return;
+                }
+                if (!disposed && reconnectBehaviour == ReconnectBehaviour.AutoReconnect && con.TryReconnect && sockets.Contains(con))
+                {
+                    con.Reconnecting = true;
+                    startReconnect = true;
+                }
+                else
+                {
+                    invokeClosed = true;
+                    sockets.Remove(con);
+                }
+            }
+            if (startReconnect)
             {
                 log.Write(LogVerbosity.Info, "Connection lost, going to try to reconnect");
-                Task.Run(() =>
-                {
-                    Thread.Sleep((int)Math.Round(reconnectInterval.TotalMilliseconds));
-                    lock (sockets)
-                    {
-                        if (disposed || !con.TryReconnect)
-                            return;
-                    }
-                    bool connected = false;
-                    try
-                    {
-                        connected = con.Socket.Connect().Result;
-                    }
-                    catch (Exception ex)
-                    {
-                        lock (sockets)
-                        {
-                            if (!disposed)
-                                log.Write(LogVerbosity.Debug, "Reconnect attempt failed: " + ex.Message);
-                        }
-                    }
-                    bool shouldDispose;
-                    lock (sockets)
-                    {
-                        shouldDispose = disposed || !con.TryReconnect;
-                        if (!shouldDispose && connected)
-                            log.Write(LogVerbosity.Info, "Reconnected");
-                    }
-                    if (connected && shouldDispose)
-                    {
-                        try { con.Socket.Dispose(); } catch { }
-                    }
-                });
+                Task.Run(() => ReconnectLoop(con));
+                return;
             }
-            else
+            if (invokeClosed)
             {
                 log.Write(LogVerbosity.Info, "Socket closed");
                 try { con.StreamResult.InvokeClosed(); } catch { }
+                try { con.Socket?.Dispose(); } catch { }
+            }
+        }
+
+        private bool WaitReconnectDelay(BinanceStream con, int delayMs)
+        {
+            try
+            {
+                if (con.ReconnectCts.Token.WaitHandle.WaitOne(delayMs))
+                    return false;
+            }
+            catch { }
+            lock (sockets)
+                return !disposed && con.TryReconnect && sockets.Contains(con);
+        }
+
+        private void ReconnectLoop(BinanceStream con)
+        {
+            int attempts = Math.Max(1, maxReconnectAttempts);
+            int baseDelay = Math.Max(MinReconnectIntervalMs, (int)Math.Round(reconnectInterval.TotalMilliseconds));
+            string lastError = "connect failed";
+            try
+            {
+                for (int attempt = 1; attempt <= attempts; attempt++)
+                {
+                    long delay = (long)baseDelay * attempt;
+                    if (delay > MaxReconnectBackoffMs) delay = MaxReconnectBackoffMs;
+                    if (!WaitReconnectDelay(con, (int)delay))
+                        return;
+
+                    IWebsocket oldSocket = null;
+                    IWebsocket attemptSocket = null;
+                    lock (sockets)
+                    {
+                        if (disposed || !con.TryReconnect || !sockets.Contains(con))
+                            return;
+                        oldSocket = con.Socket;
+                        attemptSocket = SocketFactory.CreateWebsocket(log, con.Url);
+                        AttachSocket(con, attemptSocket);
+                        con.Socket = attemptSocket;
+                    }
+                    try { oldSocket?.Dispose(); } catch { }
+
+                    bool connected = false;
+                    try
+                    {
+                        connected = attemptSocket.Connect().Result;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex.Message;
+                    }
+                    if (connected)
+                    {
+                        bool stop;
+                        lock (sockets)
+                        {
+                            stop = disposed || !con.TryReconnect || !sockets.Contains(con);
+                            if (!stop)
+                            {
+                                con.Reconnecting = false;
+                                log.Write(LogVerbosity.Info, "Reconnected");
+                            }
+                        }
+                        if (stop)
+                            try { attemptSocket.Dispose(); } catch { }
+                        return;
+                    }
+
+                    if (string.IsNullOrEmpty(lastError) || lastError == "connect failed")
+                        lastError = "connect returned false";
+                    try { attemptSocket.Dispose(); } catch { }
+                    bool stopped;
+                    lock (sockets)
+                        stopped = disposed || !con.TryReconnect || !sockets.Contains(con);
+                    if (stopped)
+                        return;
+                    log.Write(LogVerbosity.Debug, "Reconnect attempt " + attempt + "/" + attempts + " failed: " + lastError);
+                }
+
+                bool notify = false;
                 lock (sockets)
                 {
-                    sockets.Remove(con);
+                    if (con.Reconnecting && !disposed && con.TryReconnect && sockets.Contains(con))
+                    {
+                        con.Reconnecting = false;
+                        con.TryReconnect = false;
+                        sockets.Remove(con);
+                        notify = true;
+                    }
                 }
-                try { con.Socket.Dispose(); } catch { }
+                if (notify)
+                {
+                    string msg = "Reconnect failed after " + attempts + " attempts: " + lastError;
+                    log.Write(LogVerbosity.Warning, msg);
+                    try { con.StreamResult.InvokeError(new BinanceStreamException(msg)); } catch { }
+                    try { con.StreamResult.InvokeClosed(); } catch { }
+                    try { con.Socket?.Dispose(); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                bool notify = false;
+                lock (sockets)
+                {
+                    if (con.Reconnecting)
+                    {
+                        con.Reconnecting = false;
+                        if (!disposed && con.TryReconnect && sockets.Contains(con))
+                        {
+                            con.TryReconnect = false;
+                            sockets.Remove(con);
+                            notify = true;
+                        }
+                    }
+                }
+                if (notify)
+                {
+                    string msg = "Reconnect loop failed: " + ex.Message;
+                    log.Write(LogVerbosity.Warning, msg);
+                    try { con.StreamResult.InvokeError(new BinanceStreamException(msg, ex)); } catch { }
+                    try { con.StreamResult.InvokeClosed(); } catch { }
+                    try { con.Socket?.Dispose(); } catch { }
+                }
+            }
+            finally
+            {
+                lock (sockets)
+                {
+                    if (con.Reconnecting) con.Reconnecting = false;
+                }
             }
         }
 

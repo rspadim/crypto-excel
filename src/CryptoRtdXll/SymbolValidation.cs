@@ -11,10 +11,11 @@ namespace CryptoRtdXll
     /// Lightweight Binance symbol existence check using public ticker/price REST.
     /// Returns true only when Binance explicitly rejects the symbol as invalid
     /// (HTTP 400 / code -1121 / "Invalid symbol"). Network errors, timeouts and
-    /// rate limits return null (unknown) so the WebSocket path behaves as before
-    /// and slow/offline networks do not produce false "invalid symbol" errors.
+    /// rate limits return null (unknown). Callers must not treat null as a
+    /// validated symbol; the adapters retry validation with backoff and surface a
+    /// short ERROR instead of opening a WebSocket for an unvalidated symbol.
     /// Validation is asynchronous, single-flight per (kind, symbol) and uses a
-    /// bounded cache (definitive results 10 min, unknown results 15 s).
+    /// bounded LRU/TTL cache (definitive results 10 min, unknown results 15 s).
     /// </summary>
     static class SymbolValidation
     {
@@ -22,9 +23,11 @@ namespace CryptoRtdXll
         {
             public bool? Result;
             public DateTime ExpiresUtc;
+            public DateTime LastAccessUtc;
         }
 
-        const int QueryTimeoutMs = 4000;
+        internal static int QueryTimeoutMs = 4000;
+        internal static int MaxCacheEntries = 256;
         static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
         static readonly TimeSpan UnknownCacheTtl = TimeSpan.FromSeconds(15);
 
@@ -51,8 +54,8 @@ namespace CryptoRtdXll
                     ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             }
             catch { }
-            var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(QueryTimeoutMs + 1000) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("CryptoRtd/1.2.1");
+            var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(30000) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("CryptoRtd/1.2.2");
             return client;
         }
 
@@ -62,13 +65,62 @@ namespace CryptoRtdXll
             return f != null ? f() : DateTime.UtcNow;
         }
 
+        internal static int CacheCountForTests
+        {
+            get { lock (Sync) return Cache.Count; }
+        }
+
         internal static void ResetCacheForTests()
+        {
+            ClearCache();
+        }
+
+        /// <summary>Clear cached results and invalidate in-flight writes (shutdown/reinit/tests).</summary>
+        internal static void ClearCache()
         {
             lock (Sync)
             {
                 _cacheGeneration++;
                 Cache.Clear();
                 InFlight.Clear();
+            }
+        }
+
+        static void PruneExpiredLocked(DateTime now)
+        {
+            if (Cache.Count == 0) return;
+            List<string> expired = null;
+            foreach (var kv in Cache)
+            {
+                if (kv.Value.ExpiresUtc <= now)
+                {
+                    if (expired == null) expired = new List<string>();
+                    expired.Add(kv.Key);
+                }
+            }
+            if (expired != null)
+            {
+                foreach (var key in expired) Cache.Remove(key);
+            }
+        }
+
+        static void TrimLruLocked()
+        {
+            int limit = Math.Max(1, MaxCacheEntries);
+            while (Cache.Count > limit)
+            {
+                string oldestKey = null;
+                DateTime oldest = DateTime.MaxValue;
+                foreach (var kv in Cache)
+                {
+                    if (kv.Value.LastAccessUtc < oldest)
+                    {
+                        oldest = kv.Value.LastAccessUtc;
+                        oldestKey = kv.Key;
+                    }
+                }
+                if (oldestKey == null) break;
+                Cache.Remove(oldestKey);
             }
         }
 
@@ -88,16 +140,33 @@ namespace CryptoRtdXll
         /// <summary>true = definitely invalid symbol; false = valid; null = unknown (network/other error).</summary>
         public static Task<bool?> CheckAsync(string kind, string symbol)
         {
+            return CheckAsync(kind, symbol, false);
+        }
+
+        /// <summary>
+        /// revalidateUnknown bypasses a cached null result (used by adapters between
+        /// retry attempts) while still honoring cached definitive true/false results.
+        /// </summary>
+        internal static Task<bool?> CheckAsync(string kind, string symbol, bool revalidateUnknown)
+        {
             string baseUrl = BaseUrlFor(kind);
             if (baseUrl == null || string.IsNullOrEmpty(symbol))
                 return Task.FromResult<bool?>(null);
             string key = kind + "|" + symbol;
             lock (Sync)
             {
-                Entry cached;
                 DateTime now = NowUtc();
+                PruneExpiredLocked(now);
+                Entry cached;
                 if (Cache.TryGetValue(key, out cached) && cached.ExpiresUtc > now)
-                    return Task.FromResult(cached.Result);
+                {
+                    if (!(revalidateUnknown && !cached.Result.HasValue))
+                    {
+                        cached.LastAccessUtc = now;
+                        return Task.FromResult(cached.Result);
+                    }
+                    Cache.Remove(key);
+                }
                 Task<bool?> running;
                 if (InFlight.TryGetValue(key, out running))
                 {
@@ -149,11 +218,15 @@ namespace CryptoRtdXll
             {
                 if (generation == _cacheGeneration)
                 {
+                    DateTime now = NowUtc();
+                    PruneExpiredLocked(now);
                     Cache[key] = new Entry
                     {
                         Result = result,
-                        ExpiresUtc = NowUtc().Add(result.HasValue ? CacheTtl : UnknownCacheTtl)
+                        ExpiresUtc = now.Add(result.HasValue ? CacheTtl : UnknownCacheTtl),
+                        LastAccessUtc = now
                     };
+                    TrimLruLocked();
                 }
             }
             return result;
@@ -164,13 +237,15 @@ namespace CryptoRtdXll
             try
             {
                 string url = baseUrl + "?symbol=" + Uri.EscapeDataString(symbol);
-                using (var cts = new CancellationTokenSource(QueryTimeoutMs))
-                using (var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
+                int timeoutMs = Math.Max(100, QueryTimeoutMs);
+                using (var cts = new CancellationTokenSource(timeoutMs))
+                using (var response = await Client.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false))
                 {
                     int code = (int)response.StatusCode;
                     if (code >= 200 && code < 300) return false; // valid
                     if (code == 400)
                     {
+                        // ResponseContentRead already buffered the body under cts.Token.
                         string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         if (body.IndexOf("-1121", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             body.IndexOf("Invalid symbol", StringComparison.OrdinalIgnoreCase) >= 0 ||

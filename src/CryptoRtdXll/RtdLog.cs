@@ -114,6 +114,7 @@ namespace CryptoRtdXll
         public static void Shutdown()
         {
             try { CryptoFunctions.ClearCache(); } catch { }
+            try { SymbolValidation.ClearCache(); } catch { }
             lock (InitLock)
             {
                 try { LogManager.Flush(); } catch { }
