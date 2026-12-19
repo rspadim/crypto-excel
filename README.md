@@ -12,13 +12,14 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-**Versão atual:** [v1.2.3](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.3)
+**Versão atual:** [v1.2.4](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.4)
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.3](https://github.com/rspadim/crypto-excel/releases/download/v1.2.3/CryptoRtdSetup-1.2.3.exe))
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.4](https://github.com/rspadim/crypto-excel/releases/download/v1.2.4/CryptoRtdSetup-1.2.4.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
 - **Checksums SHA-256:** https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.txt
+- **Assinatura keyless (cosign/Sigstore):** https://github.com/rspadim/crypto-excel/releases/latest/download/SHA256SUMS.sigstore.json
 - **Avisos/licenças de terceiros:** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
 
 Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador verifica o requisito).
@@ -34,7 +35,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador veri
 Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`):
 
 ```powershell
-CryptoRtdSetup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 Para instalar em outro diretório privado do usuário, por exemplo: `... /DIR="%LOCALAPPDATA%\CryptoRtdDev"`.
@@ -48,7 +49,7 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 Para verificar o download:
 
 ```powershell
-Get-FileHash .\CryptoRtdSetup-1.2.3.exe -Algorithm SHA256
+Get-FileHash .\CryptoRtdSetup-1.2.4.exe -Algorithm SHA256
 # compare com a linha correspondente de SHA256SUMS.txt
 ```
 
@@ -56,6 +57,16 @@ Get-FileHash .\CryptoRtdSetup-1.2.3.exe -Algorithm SHA256
 
 ```bash
 sha256sum -c SHA256SUMS.txt
+```
+
+Em releases de tag (`v*`), o CI assina `SHA256SUMS.txt` com **cosign keyless** (OIDC do GitHub Actions, sem chave privada) e publica o bundle `SHA256SUMS.sigstore.json`; a attestation de build provenance do GitHub continua sendo publicada. O bundle autentica o `SHA256SUMS.txt`, que por sua vez lista os hashes dos demais arquivos. Para verificar (cosign 3.1.5+, com o bundle e o `SHA256SUMS.txt` no mesmo diretório):
+
+```bash
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp 'https://github.com/rspadim/crypto-excel/.github/workflows/build.yml@refs/tags/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS.txt
 ```
 
 ### Manual (XLL avulso)
@@ -98,8 +109,8 @@ Validação: JSON ausente usa defaults; JSON inválido (sintaxe, raiz não-objet
 
 Os logs ficam em `%LOCALAPPDATA%\CryptoRtd\logs\cryptortd.log` (configurável por `log.directory`):
 
-- **Rotação e disco:** arquivo diário e a cada **10 MB**; os anteriores vão para `archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (~110 MB). **Dados de mercado contínuos nunca são gravados em `Info`**: há algumas linhas por assinatura (`ConnectData`/`DisconnectData`, primeira conexão, `First value path=...`) e avisos/erros, nenhum log por tick. Múltiplos Excel compartilham o arquivo com segurança (`concurrentWrites` e `pid=` em cada linha). Mensagens do Binance.Net/CryptoExchange.Net preservam o nível original (`Warn`/`Error`/`Debug`).
-- `ServerTerminate` faz flush do NLog e limpa o cache de histórico; ele sempre roda no fechamento/Quit (inclusive automação COM). **`AutoClose`:** no Excel-DNA 1.9 o Excel pode **não chamar** `AutoClose` no `Quit` via automação/COM (limitação conhecida); quando chamado (Excel interativo ou teste direto), registra `AutoClose` e faz `RtdLog.Shutdown()`/flush. `RtdLog.Shutdown()` permite reconfigurar/reinicializar os logs no mesmo processo. Avisos/erros repetidos de validação, retry e queda de WebSocket são deduplicados/throttled (janela de 60 s) para evitar rajadas no log; o `concurrentWrites` mantém o arquivo íntegro entre vários Excel, mas a rotação/arquivamento simultâneo entre processos não é coordenado (para isolamento estrito use `log.directory` distinto por instância).
+- **Rotação e disco:** arquivo diário e a cada **10 MB**; os anteriores vão para `archive\cryptortd.N.log`, mantendo **10 dias / 10 arquivos** (~110 MB). **Dados de mercado contínuos nunca são gravados em `Info`**: há algumas linhas por assinatura (`ConnectData`/`DisconnectData`, primeira conexão, `First value path=...`) e avisos/erros, nenhum log por tick. Múltiplos Excel compartilham o arquivo com segurança (`KeepFileOpen=true` + `ConcurrentWrites=true`: append atômico no fim do arquivo no NLog 5.4, com `pid=` em cada linha); o stress versionado `tests/Test-LogRotationStress.ps1` grava 3 processos ×12k linhas (~38 MB) na mesma pasta e valida layout/PIDs, integridade (sem linhas truncadas/duplicadas/malformadas), archives ≤10 (~10 MB, tolerância de poucas linhas em rotação concorrente) e retenção/soak. A retenção do NLog entre processos não garante fairness (um processo pode terminar antes e suas linhas serem descartadas primeiro); para isolamento estrito use `log.directory` distinto por instância. Mensagens do Binance.Net/CryptoExchange.Net preservam o nível original (`Warn`/`Error`/`Debug`).
+- `ServerTerminate` faz flush do NLog e limpa o cache de histórico; ele sempre roda no fechamento/Quit (inclusive automação COM). **`AutoClose`:** no Excel-DNA 1.9 o Excel pode **não chamar** `AutoClose` no `Quit` via automação/COM (limitação conhecida); quando chamado (Excel interativo ou teste direto), registra `AutoClose` e faz `RtdLog.Shutdown()`/flush. `RtdLog.Shutdown()` permite reconfigurar/reinicializar os logs no mesmo processo. Avisos/erros repetidos de validação, retry e queda de WebSocket são deduplicados/throttled (janela de 60 s) para evitar rajadas no log; o `concurrentWrites` mantém o arquivo íntegro entre vários Excel e o stress versionado (`tests/Test-LogRotationStress.ps1`, 3 processos ×12k linhas/~38 MB, retenção cap e soak opcional) valida rotação/arquivos/retensão; o mutex do NLog não garante fairness (um processo pode terminar antes e suas linhas serem descartadas primeiro na retenção); para isolamento estrito use `log.directory` distinto por instância.
 
 ## Fórmulas RTD
 
@@ -142,6 +153,7 @@ Observações:
 - **Limites/robustez:** até **64 streams ativos** por adaptador spot/futuros (campos do mesmo símbolo/espécie compartilham o stream); excedentes retornam `ERROR: stream limit reached` sem abrir socket. Conexões WebSocket usam timeout (5 s `ClientWebSocket` / 4 s `BaseSocket`), retry limitado com backoff e circuit breaker (8 falhas → aberto 8 s, falha rápida `ERROR: subscribe failed`), watchdog de conexão de 6 s para futuros (sem watchdog terminal de primeiro valor: stream válido ilíquido permanece `<?>` até dado). No spot, queda de conexão entra em loop de reconexão com backoff linear (máximo padrão 5 tentativas, teto de 30 s, socket novo via fábrica) e, se esgotar, remove o socket órfão, emite erro/closed, publica `ERROR: subscribe failed` nas células e descarta o socket; `Dispose`/`Stop` cancelam o loop sem reconexão pós-stop. Frames de erro/close/desconhecidos e falhas de deserialização publicam `ERROR: subscribe failed` e limpam o estado. `COINBASE` conecta lazily no primeiro subscribe (sem socket ocioso em workbooks só-Binance), desconecta quando ocioso e no reconnect normal envia na 1ª tentativa (até 8 tentativas em falha). O timer de entrega RTD é 500 ms (~2 Hz) com coalescência por célula; futuros usam top-of-book `depth5@500ms` em vez do `@bookTicker` sem throttle (reduz muito CPU/rede) e o `RawWebSocketClient` coalesce rajadas (100 ms, entrega o último quadro); com muitas células/streams a CPU ainda cresce proporcionalmente (reduza campos/streams se necessário).
 - Payloads parciais/inválidos (spot, futuros e `BINANCE_24H`) não publicam `0`/`false`/`1970`/`DateTime.MinValue`/`1m` falsos: o campo permanece `<?>` até chegar valor válido. Valores ausentes/inválidos de futuros (`r=""`, `T=0`, tokens ausentes) seguem a mesma regra; o modelo vendor `Binance24HPrice` é anulável para preservar presença.
 - Campos não implementados, intervalos fora de `0..14`, `depth` fora de `0..9`, argumentos extras, origem inválida ou limite inválido retornam uma mensagem curta `ERROR: ...` e **não** abrem stream. `<!>` é o fallback interno de campo não suportado. `CLOCK` aceita somente `=RTD("crypto",,"CLOCK")`.
+- Entrada `2026/12/19` (v1.2.4): release assina `SHA256SUMS.txt` com cosign keyless (bundle `SHA256SUMS.sigstore.json`, action/SHA e cosign fixados, mantendo a attestation de build provenance) e documenta a verificação; instalador ganha E2E real de instalação/desinstalação silenciosa em diretório temporário com espaços/acentos (backup/restauração exata de `HKCU`/`HKU`, XLL 64/32 bits, preservação de `config.json`/logs/arquivos/ProgIds de terceiros, limpeza de auto-load/COM/Uninstall e da pasta vazia); rotação NLog multi-processo tem stress versionado (3 processos ×12k linhas ~38 MB, sem linhas truncadas/duplicadas/malformadas, PIDs no layout, archives ≤10 MB, retenção cap e soak opcional de 60–120 s com memória/handles) e o `FileTarget` interno passou a `KeepFileOpen=true`+`ConcurrentWrites=true` (append atômico no NLog 5.4) após o soak detectar perda rara com `KeepFileOpen=false`; Protected View/MOTW tem script opcional (`Zone.Identifier`, Excel próprio, sem cache antes de Habilitar Edição, `fullCalcOnLoad=1`) e `Test-SampleStructure.py` cobre 39 checagens (formatos, larguras, wrap, links, abas/activeTab, erros/`###`, ausência de cache em fórmulas).
 - Entrada `2026/12/18` (v1.2.3): sample com `Formula usada` em texto (sem RTD duplicado), UDFs dinâmicas lado a lado (limite 1..500), formatos visuais/percentual/data-hora, larguras/freeze/impressão, orientação de Protected View; UDF ignora linhas inválidas e aceita tokens numéricos em qualquer cultura; sanitização UTF-16/line separators; NLog wrappers/relativos/fallback e níveis `?`×`*`; instalador com `SuppressibleMsgBox`, aviso de bitness e atalho “Desinstalar CryptoRtd”; testes offline/live ampliados e estáticos de sample/instalador.
 - Entrada `2026/12/17` (v1.2.2): correção do loop de reconexão spot no vendor (backoff/limite/notificação/limpeza de órfão e fechamento durante `Connect()`), validação de símbolo com retry/erro claro, cache de validação com LRU/TTL/clear, descarte de `WebException.Response`, `SHA256SUMS.txt` LF puro validado por `sha256sum -c` e harness adversarial com listas válidas/inválidas separadas. Streams válidos ilíquidos permanecem `<?>` até o primeiro dado (sem watchdog terminal de primeiro valor).
 - Entrada `2026/12/17` (v1.2.1): `BID`/`ASK`/`BID_SIZE`/`ASK_SIZE`/`SPREAD` de futuros vêm do `depthUpdate` top-of-book via stream `@depth5@500ms` (rota `/public/ws/` em USD-M e `dstream.binance.com/ws/` em COIN-M; 2 Hz, sem o custo de CPU do `@bookTicker` sem throttle); `SETTLE_PRICE` lê `P` (estimated settle price); timestamps de Coinbase/24H são convertidos para hora local como os da Binance; `CLOSE` do ticker spot é o fechamento anterior (`PrevDayClosePrice`), igual ao `BINANCE_24H`; `INTERVAL` de candle é a string canônica (`1m`...`1M`); depth limpa níveis antigos quando o livro encolhe/vem vazio.
@@ -193,7 +205,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1
 powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1 -Live
 ```
 
-O CI executa os testes offline no runner Windows após o build/verificação dos XLLs, valida a estrutura/visual do sample (`tests/Test-SampleStructure.py`), invariantes do instalador (`tests/Test-InstallerStatic.ps1`), gera `SHA256SUMS.txt` em ASCII/LF puro e o valida com `tests/Test-Sha256Sums.ps1` e `sha256sum -c` (Git Bash), e também roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada). Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1` e não fazem parte do CI obrigatório.
+O CI executa os testes offline no runner Windows após o build/verificação dos XLLs, valida a estrutura/visual do sample (`tests/Test-SampleStructure.py`, 39 checagens), invariantes do instalador (`tests/Test-InstallerStatic.ps1`), o stress de rotação de logs multi-processo (`tests/Test-LogRotationStress.ps1`: 3 processos na mesma pasta/config isolada, sem linhas truncadas/duplicadas/malformadas, archives ~10 MB, retenção cap e soak opcional `-SoakSeconds 60`), gera `SHA256SUMS.txt` em ASCII/LF puro e o valida com `tests/Test-Sha256Sums.ps1` e `sha256sum -c` (Git Bash), e roda `tests/Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada) e `tests/Test-InstallerE2E.ps1` (instalação/desinstalação silenciosa real com snapshot/restauração exata de `HKCU`/`HKU`, usando `/TASKS=""` e `/NOCLOSEAPPLICATIONS`, sem tocar o Excel do usuário). Em tags `v*`, o release assina `SHA256SUMS.txt` com cosign keyless e publica `SHA256SUMS.sigstore.json` além dos artefatos. Testes ao vivo de Excel COM (fanout, UDF/F9/spill, sample, concorrência, CPU/memória, fechamento) são opcionais via `tests/Run-ExcelComTests.ps1`; `tests/Test-ProtectedView.ps1` cobre o fluxo Protected View/MOTW em Excel próprio (fecha sem editar/salvar; se a política bloquear, imprime SKIP e o passo manual; feche o Excel antes).
 
 ## O que foi corrigido em relação ao `itsff/crypto-rtd`
 
@@ -217,14 +229,14 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.2.3" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.4" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.2.3.exe`.
+Gera `installer\output\CryptoRtdSetup-1.2.4.exe`.
 
 ## CI/CD
 
-- `.github/workflows/build.yml`: valida a tag `vX.Y.Z` contra `<Version>` do `.csproj`, restaura com `--locked-mode`, compila o XLL em Windows, verifica PE (64/32 bits) e a **tabela de recursos PE** (`ASSEMBLY_LZMA`, `ASSEMBLY`, `DNA`) nos **dois** XLLs via `.github/scripts/verify-xll.ps1`, verifica a versão do assembly e do instalador, executa os testes offline (`tests/`), gera `SHA256SUMS.txt`, publica um único artefato e, em tags `v*`, cria a GitHub Release com attestation de build provenance, XLLs, instalador versionado + `CryptoRtdSetup.exe` (link estável), planilha de exemplo, README, LICENSE, `config.example.json`, `THIRD-PARTY-NOTICES.md` e `SHA256SUMS.txt`. Actions fixadas por SHA e Inno Setup fixado em 6.7.1.
+- `.github/workflows/build.yml`: valida a tag `vX.Y.Z` contra `<Version>` do `.csproj`, restaura com `--locked-mode`, compila o XLL em Windows, verifica PE (64/32 bits) e a **tabela de recursos PE** (`ASSEMBLY_LZMA`, `ASSEMBLY`, `DNA`) nos **dois** XLLs via `.github/scripts/verify-xll.ps1`, verifica a versão do assembly e do instalador, executa os testes offline (`tests/`), o stress de rotação multi-processo, gera `SHA256SUMS.txt`, roda os testes de instalador (upgrade/`[InstallDelete]` e E2E silencioso real com snapshot/restore de registro), publica um único artefato e, em tags `v*`, instala cosign fixado (`sigstore/cosign-installer` por SHA completo + `v3.1.5`), assina `dist/SHA256SUMS.txt` keyless gerando `dist/SHA256SUMS.sigstore.json`, verifica o bundle com `--certificate-identity-regexp` do workflow e emissor OIDC do GitHub Actions, mantém a attestation de build provenance (`actions/attest-build-provenance`) e cria a GitHub Release com XLLs, instalador versionado + `CryptoRtdSetup.exe` (link estável), planilha de exemplo, README, LICENSE, `config.example.json`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS.txt` e `SHA256SUMS.sigstore.json`. Actions fixadas por SHA e Inno Setup fixado em 6.7.1.
 - `.github/workflows/pages.yml`: build e deploy separados; build só tem `contents: read` + `pages: read` e instala o MkDocs a partir de `requirements-pages.txt` com `--require-hashes`; apenas o deploy recebe `pages: write`/`id-token: write`.
 
 ## Estrutura

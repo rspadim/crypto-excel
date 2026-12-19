@@ -697,7 +697,7 @@ namespace CryptoRtdXll
                 request.Method = "GET";
                 request.Timeout = requestMs;
                 request.ReadWriteTimeout = requestMs;
-                request.UserAgent = "CryptoRtd/1.2.3";
+                request.UserAgent = "CryptoRtd/1.2.4";
                 var localRequest = request;
                 abortTimer = new Timer(_ => { try { localRequest.Abort(); } catch { } }, null, abortMs, Timeout.Infinite);
                 using (var response = (HttpWebResponse)request.GetResponse())

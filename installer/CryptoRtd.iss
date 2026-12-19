@@ -1,6 +1,6 @@
 ; CryptoRtd installer + uninstaller (Inno Setup 6).
 ;
-; Build:  iscc /DAppVersion=1.2.3 .\installer\CryptoRtd.iss
+; Build:  iscc /DAppVersion=1.2.4 .\installer\CryptoRtd.iss
 ; CI builds it on every run and attaches CryptoRtdSetup-<version>.exe and the
 ; stable copy CryptoRtdSetup.exe to v* tag releases (see .github/workflows/build.yml).
 ;
@@ -14,7 +14,7 @@
 #define AppPublisher "rspadim"
 #define AppUrl "https://github.com/rspadim/crypto-excel"
 #ifndef AppVersion
-  #define AppVersion "1.2.3"
+  #define AppVersion "1.2.4"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\src\CryptoRtdXll\bin\Release\net48\publish"

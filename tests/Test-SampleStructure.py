@@ -43,13 +43,21 @@ with zipfile.ZipFile(SAMPLE) as z:
     if nfs is not None:
         for nf in nfs:
             custom_fmt[int(nf.attrib['numFmtId'])] = nf.attrib['formatCode']
-    builtin_fmt = {0: 'General', 1: '0', 2: '0.00', 9: '0%', 10: '0.00%', 49: '@'}
+    builtin_fmt = {0: 'General', 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00',
+                   9: '0%', 10: '0.00%', 22: 'm/d/yy h:mm', 49: '@'}
     xfs = styles.find('m:cellXfs', NS)
     style_fmt = []
+    style_wrap = []
+    style_halign = []
+    style_valign = []
     if xfs is not None:
         for xf in xfs:
             fid = int(xf.attrib.get('numFmtId', '0'))
             style_fmt.append(custom_fmt.get(fid, builtin_fmt.get(fid, str(fid))))
+            al = xf.find('m:alignment', NS)
+            style_wrap.append(al is not None and al.attrib.get('wrapText') == '1')
+            style_halign.append(al.attrib.get('horizontal') if al is not None else None)
+            style_valign.append(al.attrib.get('vertical') if al is not None else None)
 
     def parse_sheet(path):
         root = ET.fromstring(z.read(path))
@@ -78,11 +86,19 @@ with zipfile.ZipFile(SAMPLE) as z:
                 except ValueError:
                     value = raw
             fmt = 'General'
+            wrap = False
+            halign = None
+            valign = None
             if 's' in c.attrib:
                 idx = int(c.attrib['s'])
                 if idx < len(style_fmt):
                     fmt = style_fmt[idx]
-            cells[ref] = {'t': t, 'f': f, 'v': value, 'fmt': fmt, 'raw': raw, 'cm': c.attrib.get('cm'), 'attrs': c.attrib}
+                if idx < len(style_wrap):
+                    wrap = style_wrap[idx]
+                    halign = style_halign[idx]
+                    valign = style_valign[idx]
+            cells[ref] = {'t': t, 'f': f, 'v': value, 'fmt': fmt, 'raw': raw, 'cm': c.attrib.get('cm'), 'attrs': c.attrib,
+                          'wrap': wrap, 'halign': halign, 'valign': valign}
         cols = {}
         cols_el = root.find('m:cols', NS)
         if cols_el is not None:
@@ -100,11 +116,13 @@ with zipfile.ZipFile(SAMPLE) as z:
             c = cells.get(ref, {})
             return c.get('fmt') if fmt else c.get('v')
         merged = [m.attrib['ref'] for m in root.iter('{%s}mergeCell' % NS['m'])]
+        view = root.find('m:sheetViews/m:sheetView', NS)
         freeze = root.find('m:sheetViews/m:sheetView/m:pane', NS)
         page = root.find('m:pageSetup', NS)
         pagepr = root.find('m:sheetPr/m:pageSetUpPr', NS)
         return {'root': root, 'cells': cells, 'cols': cols, 'merged': merged,
-                'freeze': freeze, 'page': page, 'pagepr': pagepr, 'value': field_value}
+                'freeze': freeze, 'page': page, 'pagepr': pagepr, 'value': field_value,
+                'tabSelected': view is not None and view.attrib.get('tabSelected') == '1'}
 
     parsed = {name: parse_sheet(path) for name, path in sheets}
     xml_blob = {n: z.read(n).decode('utf-8', 'ignore') for n in names if n.endswith(('.xml', '.rels'))}
@@ -226,6 +244,53 @@ check('UDF columns B..H and J..P wide enough / readable formats + freeze',
 check('no cached error cells and 60 live formulas total',
       not any(c.get('t') == 'e' for info in parsed.values() for c in info['cells'].values()) and
       rtd_live + now_formulas + 2 == 60, 'rtd=%d now=%d' % (rtd_live, now_formulas))
+rtd_names = ('Binance RTD', 'Coinbase RTD', 'Binance Futures RTD')
+check('only first sheet tab selected, all sheets visible and activeTab=first',
+      parsed['Binance RTD']['tabSelected'] and
+      not any(parsed[n]['tabSelected'] for n in list(rtd_names[1:]) + ['Historico UDF']) and
+      all(s.attrib.get('state', 'visible') == 'visible' for s in wb.find('m:sheets', NS)) and
+      ('activeTab="0"' in wb_xml or 'activeTab=' not in wb_xml),
+      str([(n, parsed[n]['tabSelected']) for n in parsed]))
+check('all formula cells have no cached values (no stale cache)',
+      all(c['f'] is None or c['raw'] in (None, '') for info in parsed.values() for c in info['cells'].values()), '')
+def is_bad_sentinel(t):
+    return bool(re.match(r'^#(?:REF!|VALUE!|NAME\?|DIV/0!|N/A|NUM!|NULL!)$', t)) or '###' in t
+check('no cached error or ### sentinel values',
+      not any(c.get('t') == 'e' for info in parsed.values() for c in info['cells'].values()) and
+      not any(is_bad_sentinel(str(c.get('v'))) for info in parsed.values() for c in info['cells'].values()
+              if isinstance(c.get('v'), str)), '')
+check('no hyperlinks or external relationships in package XML',
+      not any(n.startswith('xl/externalLinks/') for n in names) and
+      not any('<hyperlink' in v for k, v in xml_blob.items() if k.startswith('xl/worksheets/')) and
+      not any('TargetMode="External"' in v or "TargetMode='External'" in v
+              for k, v in xml_blob.items() if k.endswith('.rels')) and
+      'absPath' not in wb_xml, '')
+check('RTD sheets readable widths and wrapped guidance/banner/header',
+      all(parsed[n]['cols'].get(1, 0) >= 25 and parsed[n]['cols'].get(2, 0) >= 20 and
+          parsed[n]['cols'].get(3, 0) >= 60 and parsed[n]['cells'].get('A5', {}).get('wrap') and
+          parsed[n]['cells'].get('A1', {}).get('wrap') and parsed[n]['cells'].get('A2', {}).get('wrap')
+          for n in rtd_names),
+      str({n: (parsed[n]['cols'].get(1), parsed[n]['cols'].get(2), parsed[n]['cols'].get(3)) for n in rtd_names}))
+check('UDF guidance/banner/header wrapped and landscape fit-to-width',
+      ucells.get('A4', {}).get('wrap') and ucells.get('A8', {}).get('wrap') and ucells.get('A1', {}).get('wrap') and
+      udf['page'] is not None and udf['page'].attrib.get('orientation') == 'landscape' and
+      udf['page'].attrib.get('fitToWidth') == '1' and
+      udf['pagepr'] is not None and udf['pagepr'].attrib.get('fitToPage') == '1',
+      'A4wrap=%r A8wrap=%r page=%r' % (ucells.get('A4', {}).get('wrap'), ucells.get('A8', {}).get('wrap'),
+                                       udf['page'].attrib if udf['page'] is not None else None))
+check('ID/trade/funding/UDF numeric formats (0, #,##0, 0.00000000, date-time)',
+      parsed['Binance RTD']['value']('B14', fmt=True) == '#,##0' and
+      parsed['Binance RTD']['value']('B17', fmt=True) == '0' and
+      parsed['Coinbase RTD']['value']('B19', fmt=True) == '0' and
+      parsed['Binance Futures RTD']['value']('B10', fmt=True) == '0.00000000' and
+      ucells.get('C11', {}).get('fmt') == '0' and
+      'y' in ucells.get('F11', {}).get('fmt', '').lower() and
+      'y' in ucells.get('N11', {}).get('fmt', '').lower(),
+      'B14=%r B17=%r C19=%r F10=%r' % (
+          parsed['Binance RTD']['value']('B14', fmt=True),
+          parsed['Binance RTD']['value']('B17', fmt=True),
+          parsed['Coinbase RTD']['value']('B19', fmt=True),
+          parsed['Binance Futures RTD']['value']('B10', fmt=True)))
 
 failed = [c for c in checks if not c[1]]
 print('SUMMARY PASS=%d FAIL=%d SKIP=0' % (len(checks) - len(failed), len(failed)))

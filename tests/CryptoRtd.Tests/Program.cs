@@ -12,6 +12,8 @@ namespace CryptoRtd.Tests
     {
         public static int Main(string[] args)
         {
+            if (args.Length > 0 && string.Equals(args[0], "--log-stress-worker", StringComparison.OrdinalIgnoreCase))
+                return RunLogStressWorker(args);
             bool live = args.Any(a => string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase));
             bool offline = args.Any(a => string.Equals(a, "--offline", StringComparison.OrdinalIgnoreCase)) || !live;
             try

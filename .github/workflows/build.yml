@@ -95,6 +95,12 @@ jobs:
           & 'tests/Run-HistoryTests.ps1' -SkipXllBuild -NoRestore
           if ($LASTEXITCODE -ne 0) { throw "offline tests failed (exit $LASTEXITCODE)" }
 
+      - name: Log rotation stress (3 processes, isolated config/logs)
+        shell: pwsh
+        run: |
+          & 'tests/Test-LogRotationStress.ps1' -SkipBuild
+          if (-not $?) { throw "multi-process log rotation stress failed" }
+
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -166,6 +172,12 @@ jobs:
           if [ "$(head -c 3 "$file" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then echo "BOM found in SHA256SUMS.txt"; exit 1; fi
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
+      - name: Installer silent install/uninstall E2E (registry snapshot restore)
+        shell: pwsh
+        run: |
+          & 'tests/Test-InstallerE2E.ps1'
+          if (-not $?) { throw "installer E2E failed" }
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -189,6 +201,26 @@ jobs:
         with:
           name: crypto-rtd-xll
           path: dist
+
+      - name: Install cosign (keyless blob signing)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.5'
+
+      - name: Sign SHA256SUMS with cosign keyless
+        run: |
+          set -euo pipefail
+          cosign version
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS.txt
+
+      - name: Verify cosign keyless bundle
+        run: |
+          set -euo pipefail
+          cosign verify-blob \
+            --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity-regexp 'https://github.com/rspadim/crypto-excel/.github/workflows/build.yml@refs/tags/.*' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

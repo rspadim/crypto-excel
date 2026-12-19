@@ -549,9 +549,13 @@ namespace CryptoRtdXll
                     MaxArchiveDays = DefaultMaxArchiveDays,
                     MaxArchiveFiles = DefaultMaxArchiveFiles,
                     ArchiveNumbering = ArchiveNumberingMode.Sequence,
-                    KeepFileOpen = false,
-                    // Multiple Excel processes share this log file; ConcurrentWrites
-                    // serializes appends across processes (requires KeepFileOpen=false).
+                    KeepFileOpen = true,
+                    // Multiple Excel processes share this log file. NLog 5.4 with
+                    // KeepFileOpen=true + ConcurrentWrites=true uses atomic file-end
+                    // appends (FILE_APPEND_DATA) plus archive-watcher invalidation;
+                    // validated by tests/Test-LogRotationStress.ps1 (3 writers/rotation).
+                    // KeepFileOpen=false (RetryingMultiProcessFileAppender) can lose a
+                    // line occasionally under sustained concurrent rotation.
                     ConcurrentWrites = true,
                     CreateDirs = true,
                     Encoding = new UTF8Encoding(false),
