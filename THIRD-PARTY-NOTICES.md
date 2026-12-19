@@ -1,4 +1,4 @@
-# Third-Party Notices (CryptoRtd 1.2.4)
+# Third-Party Notices (CryptoRtd 1.2.5)
 
 CryptoRtd XLL bundles the following third-party components inside the packed
 XLL files (`CryptoRtdXll64-packed.xll`, `CryptoRtdXll-packed.xll`) and also
@@ -13,7 +13,7 @@ ships this notice with the installer and release assets.
 | SuperSocket.ClientEngine.Core | 0.10.0 | Apache-2.0 | Kerry Jiang / SuperSocket contributors |
 | Binance.Net (vendored fork, modified) | 3.1.8 (fork) | MIT | Copyright (c) 2017 JKorf |
 | CryptoExchange.Net (vendored fork, modified) | 0.0.27 (fork) | MIT | Copyright (c) 2018 Jan Korf |
-| CryptoRtd XLL (this project, based on itsff/crypto-rtd) | 1.2.4 | MIT | Filip Frącz, Marc Deveaux, Roberto Spadim and contributors |
+| CryptoRtd XLL (this project, based on itsff/crypto-rtd) | 1.2.5 | MIT | Filip Frącz, Marc Deveaux, Roberto Spadim and contributors |
 
 The WebSocket4Net and SuperSocket.ClientEngine.Core NuGet packages do not
 include a separate NOTICE file; the Apache License 2.0 text is reproduced

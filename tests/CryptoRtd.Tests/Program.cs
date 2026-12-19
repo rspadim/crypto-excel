@@ -40,6 +40,7 @@ namespace CryptoRtd.Tests
                 if (offline)
                 {
                     TestConfigParsing();
+                    TestConflationAndTlsPolicy();
                     ApplyRtdLogConfig(mainConfig);
                     SetAdapterConfig(mainConfig);
                     TestRtdLogConfigAndReinit();

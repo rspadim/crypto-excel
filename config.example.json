@@ -13,5 +13,7 @@
     "apiKey": "",
     "secret": ""
   },
-  "historyRefreshSec": 10
+  "historyRefreshSec": 10,
+  "conflateMs": 500,
+  "allowInvalidTls": false
 }

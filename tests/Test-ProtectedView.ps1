@@ -34,7 +34,7 @@ New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
 $copy = Join-Path $tmpRoot 'CryptoRtd-Sample-MOTW.xlsx'
 Copy-Item -LiteralPath $SamplePath -Destination $copy
 $hashBefore = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash
-Set-Content -LiteralPath $copy -Stream 'Zone.Identifier' -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/rspadim/crypto-excel/releases/download/v1.2.4/CryptoRtd-Sample.xlsx" -Encoding ASCII
+Set-Content -LiteralPath $copy -Stream 'Zone.Identifier' -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/rspadim/crypto-excel/releases/download/v1.2.5/CryptoRtd-Sample.xlsx" -Encoding ASCII
 
 function Show-ManualSteps {
   Write-Host 'Manual Protected View check (when COM/policy blocks automation):'

@@ -39,6 +39,13 @@ namespace CryptoRtdXll
                     SafeXllPath(), SafeProcessPath(), RtdLog.LogFile);
             }
             catch { }
+            try
+            {
+                TlsPolicy.ApplyFromConfig();
+                if (CryptoConfig.Current.AllowInvalidTls)
+                    RtdLog.For("AddIn").Warn("TLS certificate validation DISABLED by config.json allowInvalidTls=true");
+            }
+            catch { }
 
             try
             {
@@ -78,6 +85,8 @@ namespace CryptoRtdXll
         Timer _timer;
         volatile bool _stopping;
         int _timerBusy;
+        int _conflateMs;
+        long _lastFlushTimestamp;
         DateTime _lastClockUpdateUtc = DateTime.MinValue;
 
         public const string CLOCK = "CLOCK";
@@ -110,9 +119,15 @@ namespace CryptoRtdXll
                 // (Binance-only workbooks must not keep an idle Coinbase socket).
                 _coinbaseAdapter = new CoinbaseAdapter(_subMgr);
                 _lastClockUpdateUtc = DateTime.MinValue;
+                int conflateMs = CryptoConfig.Current.ConflateMs;
+                if (conflateMs < CryptoConfig.MinConflateMs) conflateMs = CryptoConfig.MinConflateMs;
+                if (conflateMs > CryptoConfig.MaxConflateMs) conflateMs = CryptoConfig.MaxConflateMs;
+                _conflateMs = conflateMs;
+                _lastFlushTimestamp = 0;
+                TlsPolicy.Apply(CryptoConfig.Current.AllowInvalidTls);
                 int timerInterval = Math.Max(10, RtdTimerIntervalMs);
                 _timer = new Timer(TimerElapsed, null, timerInterval, timerInterval);
-                log.Info("ServerStart complete");
+                log.Info("ServerStart complete conflateMs={0}", conflateMs);
                 return true;
             }
             catch (Exception ex)
@@ -612,6 +627,21 @@ namespace CryptoRtdXll
             RtdLog.For("Rtd").Info("DisconnectData topic={0}", topicId);
         }
 
+        private bool ConflationAllowsFlush()
+        {
+            int conflateMs = _conflateMs;
+            if (conflateMs <= 0) return true;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long last = _lastFlushTimestamp;
+            if (last != 0)
+            {
+                long elapsedMs = (now - last) * 1000L / System.Diagnostics.Stopwatch.Frequency;
+                if (elapsedMs < conflateMs) return false;
+            }
+            _lastFlushTimestamp = now;
+            return true;
+        }
+
         private void TimerElapsed(object state)
         {
             if (_stopping) return;
@@ -620,25 +650,36 @@ namespace CryptoRtdXll
             try
             {
                 if (_stopping) return;
-                List<UpdatedValue> updates;
+                List<UpdatedValue> updates = null;
                 lock (_subMgr)
                 {
                     // CLOCK is refreshed at ~1 Hz even when there are no market
                     // streams/dirty values (isolated =RTD("crypto",,"CLOCK")).
+                    bool clockDue = false;
+                    DateTime utcNow = DateTime.UtcNow;
                     if (_subMgr.HasPath(CLOCK))
                     {
-                        DateTime utcNow = DateTime.UtcNow;
                         int intervalMs = ClockRefreshMs > 0 ? ClockRefreshMs : 1000;
                         if (_lastClockUpdateUtc == DateTime.MinValue ||
                             (utcNow - _lastClockUpdateUtc).TotalMilliseconds >= intervalMs)
-                        {
-                            _subMgr.Set(CLOCK, DateTime.Now);
-                            _lastClockUpdateUtc = utcNow;
-                        }
+                            clockDue = true;
+                    }
+                    if (!clockDue && !_subMgr.IsDirty) return;
+
+                    // Conflation: updates arriving faster than conflateMs stay coalesced in
+                    // SubscriptionManager (latest value per path) and are published in one batch
+                    // per window, capping Excel recalculations without losing the final value.
+                    if (!ConflationAllowsFlush()) return;
+
+                    if (clockDue)
+                    {
+                        _subMgr.Set(CLOCK, DateTime.Now);
+                        _lastClockUpdateUtc = utcNow;
                     }
                     if (!_subMgr.IsDirty) return;
                     updates = _subMgr.GetUpdatedValues();
                 }
+                if (updates == null || updates.Count == 0) return;
 
                 foreach (var info in updates)
                 {

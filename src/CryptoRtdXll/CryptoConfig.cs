@@ -21,6 +21,10 @@ namespace CryptoRtdXll
     public sealed class CryptoConfig
     {
         public const string DefaultFileName = "config.json";
+        public const int DefaultConflateMs = 500;
+        public const int MinConflateMs = 0;
+        public const int MaxConflateMs = 5000;
+        public const bool DefaultAllowInvalidTls = false;
 
         static readonly object Sync = new object();
         static CryptoConfig _current;
@@ -42,6 +46,8 @@ namespace CryptoRtdXll
         public string BinanceApiKey = string.Empty;
         public string BinanceSecret = string.Empty;
         public int HistoryRefreshSec = 10;
+        public int ConflateMs = DefaultConflateMs;
+        public bool AllowInvalidTls = DefaultAllowInvalidTls;
         public readonly List<string> Warnings = new List<string>();
 
         public static CryptoConfig Current
@@ -288,7 +294,7 @@ namespace CryptoRtdXll
             }
 
             CheckKeys(root, "config.json",
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "log", "binance", "historyRefreshSec" }, result.Warnings);
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "log", "binance", "historyRefreshSec", "conflateMs", "allowInvalidTls" }, result.Warnings);
 
             JToken refreshToken;
             if (TryGetProperty(root, "historyRefreshSec", out refreshToken))
@@ -306,6 +312,37 @@ namespace CryptoRtdXll
                 }
                 if (!valid)
                     result.Warnings.Add("Invalid 'historyRefreshSec' (expected integer 1..3600); using 10");
+            }
+
+            JToken conflateToken;
+            if (TryGetProperty(root, "conflateMs", out conflateToken))
+            {
+                bool valid = false;
+                double number = 0;
+                if (conflateToken != null &&
+                    (conflateToken.Type == JTokenType.Integer || conflateToken.Type == JTokenType.Float) &&
+                    double.TryParse(conflateToken.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+                    !double.IsNaN(number) && !double.IsInfinity(number) &&
+                    number == Math.Floor(number) && number >= MinConflateMs && number <= MaxConflateMs)
+                {
+                    result.ConflateMs = (int)number;
+                    valid = true;
+                }
+                if (!valid)
+                    result.Warnings.Add("Invalid 'conflateMs' (expected integer 0..5000); using 500");
+            }
+
+            JToken tlsToken;
+            if (TryGetProperty(root, "allowInvalidTls", out tlsToken))
+            {
+                if (tlsToken != null && tlsToken.Type == JTokenType.Boolean)
+                {
+                    result.AllowInvalidTls = (bool)tlsToken;
+                }
+                else
+                {
+                    result.Warnings.Add("Invalid 'allowInvalidTls' (expected boolean true/false); using false");
+                }
             }
 
             JObject log = GetObject(root, "log", "", result.Warnings);

@@ -44,7 +44,8 @@ namespace CryptoRtd.Tests
             SetAdapterConfig(cfgPath);
             var cfg = CryptoConfig.Current;
             Check("config absent defaults", !cfg.ConfigFileFound && cfg.LogLevelRaw == "Info" && cfg.LogLevelsRaw.Count == 0 &&
-                cfg.HistoryRefreshSec == 10 && cfg.BinanceApiKey == "" && cfg.BinanceSecret == "" && cfg.Warnings.Count == 0,
+                cfg.HistoryRefreshSec == 10 && cfg.ConflateMs == 500 && cfg.AllowInvalidTls == false &&
+                cfg.BinanceApiKey == "" && cfg.BinanceSecret == "" && cfg.Warnings.Count == 0,
                 "found=" + cfg.ConfigFileFound + " warnings=" + cfg.Warnings.Count);
 
             // Valid config with all fields.

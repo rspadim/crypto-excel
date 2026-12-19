@@ -55,7 +55,7 @@ namespace CryptoRtdXll
             }
             catch { }
             var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(30000) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("CryptoRtd/1.2.4");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("CryptoRtd/1.2.5");
             return client;
         }
 

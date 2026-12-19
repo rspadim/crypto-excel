@@ -12,9 +12,9 @@ Baseado no [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd), com corre�
 
 ## Download
 
-**Versão atual:** [v1.2.4](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.4)
+**Versão atual:** [v1.2.5](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.5)
 
-- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.4](https://github.com/rspadim/crypto-excel/releases/download/v1.2.4/CryptoRtdSetup-1.2.4.exe))
+- **Instalador (recomendado):** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdSetup.exe ([v1.2.5](https://github.com/rspadim/crypto-excel/releases/download/v1.2.5/CryptoRtdSetup-1.2.5.exe))
 - **XLL 64 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll64-packed.xll
 - **XLL 32 bits avulso:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtdXll-packed.xll
 - **Planilha de exemplo:** https://github.com/rspadim/crypto-excel/releases/latest/download/CryptoRtd-Sample.xlsx
@@ -35,7 +35,7 @@ Requisitos: Windows, Excel 64 ou 32 bits e .NET Framework 4.8 (o instalador veri
 Instalação silenciosa (o diretório padrão já é `%LOCALAPPDATA%\CryptoRtd`):
 
 ```powershell
-CryptoRtdSetup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES
+CryptoRtdSetup-1.2.5.exe /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
 Para instalar em outro diretório privado do usuário, por exemplo: `... /DIR="%LOCALAPPDATA%\CryptoRtdDev"`.
@@ -49,7 +49,7 @@ Para remover: Painel de Controle → Aplicativos → CryptoRtd → Desinstalar, 
 Para verificar o download:
 
 ```powershell
-Get-FileHash .\CryptoRtdSetup-1.2.4.exe -Algorithm SHA256
+Get-FileHash .\CryptoRtdSetup-1.2.5.exe -Algorithm SHA256
 # compare com a linha correspondente de SHA256SUMS.txt
 ```
 
@@ -92,7 +92,9 @@ Se nenhum existir, os defaults embutidos são usados (o add-in não cria o arqui
     "nlogConfig": "C:\\caminho\\NLog.config"
   },
   "binance": { "apiKey": "", "secret": "" },
-  "historyRefreshSec": 10
+  "historyRefreshSec": 10,
+  "conflateMs": 500,
+  "allowInvalidTls": false
 }
 ```
 
@@ -104,6 +106,10 @@ Se nenhum existir, os defaults embutidos são usados (o add-in não cria o arqui
 | `log.nlogConfig` | vazio | Caminho de um `NLog.config` XML padrão. Validado estritamente: XML inválido, arquivo ausente, caminho inválido, sem regras/targets ou **sem `FileTarget`** → aviso + fallback embutido. Quando válido, `${var:logDir}` aponta para o diretório de log e `LogFile` reflete o `FileTarget` customizado. Trate o XML como configuração confiável do usuário. |
 | `binance.apiKey` / `binance.secret` | vazios | Credenciais opcionais da Binance (dados públicos não exigem). Se apenas uma for preenchida → aviso e credenciais desabilitadas. |
 | `historyRefreshSec` | `10` | Cooldown (segundos, inteiro `1..3600`) de atualização real da UDF volátil `CRYPTORTD_HISTORY_VOLATILE`. Valores inválidos → aviso + `10`. |
+| `conflateMs` | `500` | Janela mínima (inteiro `0..5000`) entre lotes de atualização RTD entregues ao Excel. Dentro da janela os updates são **conflitados** no `SubscriptionManager` (mantém apenas o valor mais recente por tópico/rota) e publicados juntos na próxima entrega; `0` desativa a conflação. Valores inválidos → aviso + `500`. |
+| `allowInvalidTls` | `false` | Booleano. Quando `true`, ignora a validação de certificado TLS no processo (callback `ServicePointManager`) para permitir CAs privadas/proxy corporativo confiável; use com cautela e somente em rede confiável. `false`/inválido → validação padrão + aviso no inválido. |
+
+**Conflação RTD:** o timer interno continua drenando o `SubscriptionManager` na cadência configurada, mas só chama `Topic.UpdateValue` quando `conflateMs` decorreu desde o último lote; valores intermediários do mesmo tópico são sobrescritos no store (o último valor sempre é entregue) e o relógio `CLOCK` respeita a mesma janela. O default `500 ms` reduz a frequência de recálculo do Excel (~2 Hz) sem perder o valor final.
 
 Validação: JSON ausente usa defaults; JSON inválido (sintaxe, raiz não-objeto, chave duplicada inclusive quando difere só por maiúsculas/minúsculas em qualquer objeto — nesse caso são usados os defaults), tipos errados, chaves desconhecidas e valores fora da faixa geram avisos no log (logger `CryptoRtd.Config`, sempre gravados mesmo com nível `Off`/`Error`, além de fallback em `%TEMP%\CryptoRtd\logs\cryptortd-init-error.log`) e nunca derrubam o add-in. **Não há variáveis de ambiente de configuração**; apenas variáveis de sistema do Windows (`LOCALAPPDATA`, `TEMP`) são usadas para caminhos padrão e expansão opcional em `log.directory`/`log.nlogConfig`.
 
@@ -229,10 +235,10 @@ Saídas em `src/CryptoRtdXll/bin/Release/net48/publish/`:
 Instalador (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
-iscc "/DAppVersion=1.2.4" "installer\CryptoRtd.iss"
+iscc "/DAppVersion=1.2.5" "installer\CryptoRtd.iss"
 ```
 
-Gera `installer\output\CryptoRtdSetup-1.2.4.exe`.
+Gera `installer\output\CryptoRtdSetup-1.2.5.exe`.
 
 ## CI/CD
 

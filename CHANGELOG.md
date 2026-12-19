@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.5
+
+Conflação de updates RTD e opção explícita de TLS no `config.json` (patch-only `1.2.4` → `1.2.5`).
+
+- **Conflação RTD (`conflateMs`):** novo campo em `config.json`/`config.example.json` (inteiro `0..5000`, default `500`; inválido → aviso + `500`). O `TimerElapsed` só entrega lotes ao Excel quando a janela `conflateMs` decorreu desde o último envio; o `SubscriptionManager` mantém o valor mais recente por tópico/rota, então valores intermediários são coalescidos e o último valor sempre chega (primeiro flush é imediato; `0` desativa). `CLOCK` respeita a mesma janela. Reduz a frequência de recálculo/reavaliação de voláteis no Excel (~2 lotes/s por padrão) sem perder dados.
+- **TLS configurável (`allowInvalidTls`):** novo booleano em `config.json`/`config.example.json` (default `false`; tipo inválido → aviso + `false`). Quando `true`, `TlsPolicy` instala callback `ServicePointManager.ServerCertificateValidationCallback` aceitando certificados inválidos (para CAs privadas/proxy corporativo confiável) e registra `WARN` no startup; `false` mantém validação padrão e restaura o callback anterior (sem variáveis de ambiente). Use apenas em rede confiável.
+- **Versão/testes:** csproj (`Version`/`AssemblyVersion`/`FileVersion` 1.2.5), instalador/README/docs/UserAgents/notices em 1.2.5; novo `TestConflationAndTlsPolicy` cobre parsing/limites/valores inválidos (`null`, float, negativos, string, tipos), conflation (primeiro flush imediato, coalescência dentro da janela, último valor após a janela, `conflateMs=0`, `CLOCK` sob janela maior, reset em `ServerStart`), `TlsPolicy` e `ServerStart` (offline **302 PASS / 0 FAIL / 0 SKIP**; live **304 PASS / 0 FAIL**).
+
 ## v1.2.4
 
 Melhorias de distribuição/confiabilidade e cobertura de testes E2E (patch-only `1.2.3` → `1.2.4`); inclui ajuste no `FileTarget` interno do `RtdLog` descoberto pelo stress multi-processo, além de versão/UserAgent, testes, CI e documentação.
