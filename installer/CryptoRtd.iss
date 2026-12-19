@@ -11,7 +11,8 @@
 ; loads it.
 
 #define AppName "CryptoRtd"
-#define AppPublisher "rspadim"
+#define AppPublisher "Roberto Spadim"
+#define AppContact "rspadim@gmail.com"
 #define AppUrl "https://github.com/rspadim/crypto-excel"
 #ifndef AppVersion
   #define AppVersion "1.2.4"
@@ -29,6 +30,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+AppContact={#AppContact}
 AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}/issues
 DefaultDirName={localappdata}\CryptoRtd

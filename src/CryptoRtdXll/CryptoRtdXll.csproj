@@ -11,6 +11,9 @@
     <Product>CryptoRtd XLL</Product>
     <Description>Single-file Excel-DNA XLL exposing Binance market data through RTD.</Description>
     <Version>1.2.4</Version>
+    <Authors>Roberto Spadim</Authors>
+    <Company>Roberto Spadim</Company>
+    <Copyright>Copyright (c) Roberto Spadim &lt;rspadim@gmail.com&gt;</Copyright>
     <AssemblyVersion>1.2.4.0</AssemblyVersion>
     <FileVersion>1.2.4.0</FileVersion>
   </PropertyGroup>

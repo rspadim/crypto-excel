@@ -171,3 +171,9 @@ Em **Configurações → Aplicativos → Aplicativos instalados**, procure **Cry
     Versão atual: [v1.2.4](https://github.com/rspadim/crypto-excel/releases/tag/v1.2.4) · [CHANGELOG](https://github.com/rspadim/crypto-excel/blob/main/CHANGELOG.md) · [Código no GitHub](https://github.com/rspadim/crypto-excel). Testes persistentes offline/live em `tests/` (`powershell -ExecutionPolicy Bypass -File .\tests\Run-HistoryTests.ps1`; requer PowerShell, .NET SDK e Python 3 no PATH para o teste estrutural do sample — somente stdlib, sem `openpyxl`). Testes opcionais: instalador E2E (`tests\Test-InstallerE2E.ps1`), rotação multi-processo (`tests\Test-LogRotationStress.ps1`, soak `-SoakSeconds 60`) e Protected View (`tests\Test-ProtectedView.ps1`, feche o Excel antes; aceita `-SkipExcel` para só estáticas).
 
     Licença MIT. Créditos: [`itsff/crypto-rtd`](https://github.com/itsff/crypto-rtd) (Filip Frącz / Marc Deveaux), forks `mdvx/Binance.Net` e `mdvx/CryptoExchange.Net`, [Excel-DNA](https://excel-dna.net/), [NLog](https://nlog-project.org/), [Newtonsoft.Json](https://www.newtonsoft.com/json), [WebSocket4Net](https://github.com/kerryjiang/WebSocket4Net) e [SuperSocket.ClientEngine](https://github.com/kerryjiang/SuperSocket.ClientEngine). Textos completos em [`THIRD-PARTY-NOTICES.md`](https://github.com/rspadim/crypto-excel/blob/main/THIRD-PARTY-NOTICES.md).
+
+## Autor, contato e aviso do Windows
+
+Projeto mantido por **Roberto Spadim** — [rspadim@gmail.com](mailto:rspadim@gmail.com).
+
+Os executáveis e XLLs não usam certificado Authenticode comercial, então o Windows/SmartScreen pode mostrar **“Editor desconhecido”**. Isso é esperado para este projeto gratuito e de código aberto: clique em **Mais informações → Executar assim mesmo**. A integridade pode ser conferida em `SHA256SUMS.txt` e na assinatura keyless `SHA256SUMS.sigstore.json` (cosign/Sigstore, publicada na release), além do código-fonte.

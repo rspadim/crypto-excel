@@ -42,3 +42,9 @@ iscc "/DAppVersion=1.2.4" "installer\CryptoRtd.iss"
 Saída: `installer\output\CryptoRtdSetup-1.2.4.exe`. O `ProductVersion`/`FileVersion` do executável refletem a versão informada em `/DAppVersion` (`VersionInfoVersion`, `VersionInfoCompany`, `VersionInfoDescription`, `VersionInfoOriginalFileName` etc.). Testes do instalador: `powershell -File tests\Test-InstallerUpgrade.ps1` (upgrade/`[InstallDelete]` em cópia isolada) e `powershell -File tests\Test-InstallerE2E.ps1` (E2E silencioso real com snapshot/restauração exata de `HKCU`/`HKU`, XLL 64/32 bits, preservação de config/log/terceiros e limpeza de COM/auto-load/pasta vazia; requer build Release + este `.exe`).
 
 No CI, `CryptoRtdSetup.exe` (cópia sem versão) também é publicado na release para o link estável `releases/latest/download/CryptoRtdSetup.exe`, junto com `SHA256SUMS.txt`, `SHA256SUMS.sigstore.json` (assinatura keyless cosign do `SHA256SUMS.txt`, verificável com `cosign verify-blob` — veja o README principal), `config.example.json` e `THIRD-PARTY-NOTICES.md`.
+
+## Autor, contato e aviso do Windows
+
+Projeto mantido por **Roberto Spadim** — [rspadim@gmail.com](mailto:rspadim@gmail.com).
+
+Os executáveis e XLLs não usam certificado Authenticode comercial, então o Windows/SmartScreen pode mostrar **“Editor desconhecido”**. Isso é esperado para este projeto gratuito e de código aberto: clique em **Mais informações → Executar assim mesmo**. A integridade pode ser conferida em `SHA256SUMS.txt` e na assinatura keyless `SHA256SUMS.sigstore.json` (cosign/Sigstore, publicada na release), além do código-fonte.

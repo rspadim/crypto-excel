@@ -262,3 +262,9 @@ config.example.json    exemplo do config.json schema
 - Empacotamento XLL, instalador e CI/CD inspirados no [`rspadim/RedisExcel`](https://github.com/rspadim/RedisExcel) — MIT.
 
 Licença: [MIT](LICENSE).
+
+## Autor, contato e aviso do Windows
+
+Projeto mantido por **Roberto Spadim** — [rspadim@gmail.com](mailto:rspadim@gmail.com).
+
+Os executáveis e XLLs não usam certificado Authenticode comercial, então o Windows/SmartScreen pode mostrar **“Editor desconhecido”**. Isso é esperado para este projeto gratuito e de código aberto: clique em **Mais informações → Executar assim mesmo**. A integridade pode ser conferida em `SHA256SUMS.txt` e na assinatura keyless `SHA256SUMS.sigstore.json` (cosign/Sigstore, publicada na release), além do código-fonte.
